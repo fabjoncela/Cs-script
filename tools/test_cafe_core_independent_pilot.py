@@ -92,6 +92,44 @@ class ReviewTests(unittest.TestCase):
             for key in ("manifestSha256","setupSha256","proofSha256","runtimeSha256","setupProofSha256"):
                 with self.assertRaises(ValueError):
                     prepare_review(fresh(),SPLASH_VERSION,SPLASH_SOURCE,run,{**receipt,key:"0"*64},True,False,False,False,True)
+    def test_exact_managed_splash_lane_requires_new_receipt_baseline_and_nine_jobs(self):
+        from cafe_core_independent_pilot import (MANAGED_SPLASH_VERSION as version,MANAGED_SPLASH_SOURCE as source,MANAGED_SPLASH_RECEIPT as receipt,MANAGED_SPLASH_BASE_VERSION,MANAGED_SPLASH_BASE_SOURCE,MANAGED_SPLASH_BASE_PINS,MANAGED_SPLASH_BASE_IDS,MANAGED_SPLASH_JOB_STEPS,MANAGED_SPLASH_SKIPPED_JOBS)
+        self.assertEqual(version,"2026.12.29.1")
+        self.assertEqual(MANAGED_SPLASH_BASE_VERSION,"2026.12.28.4")
+        self.assertEqual(decode_receipt(json.dumps(receipt)),receipt)
+        run=str(receipt["runId"])
+        info={**INFO,"prior_version":MANAGED_SPLASH_BASE_VERSION,"prior_source":MANAGED_SPLASH_BASE_SOURCE,"artifact_id":str(receipt["artifactId"]),"artifact_sha":receipt["artifactSha256"],"setup_artifact_id":str(receipt["setupArtifactId"]),"setup_artifact_sha":receipt["setupArtifactSha256"]}
+        class ManagedFake(Fake):
+            def __init__(self):
+                super().__init__()
+                self.rows={"actions/runs/"+run:{"run_attempt":1,"actor":{"login":"fabjoncela"},"triggering_actor":{"login":"fabjoncela"}},
+                           **{"releases/tags/"+tag:{"id":MANAGED_SPLASH_BASE_IDS[tag],"tag_name":tag,"immutable":True,"draft":False,"prerelease":True,"published_at":"fixture", "assets":[{"name":name,"digest":"sha256:"+digest} for name,digest in pins.items()]} for tag,pins in MANAGED_SPLASH_BASE_PINS.items()}}
+                self.jobs=[{"name":name,"conclusion":"success","status":"completed","run_attempt":1,"steps":[{"name":step,"conclusion":"success"} for step in steps]} for name,steps in MANAGED_SPLASH_JOB_STEPS.items()]+[{"name":name,"conclusion":"skipped","status":"completed","run_attempt":1,"steps":[]} for name in MANAGED_SPLASH_SKIPPED_JOBS]
+            def pages(self,endpoint,field):
+                if endpoint.endswith("/jobs"): return self.jobs
+                return super().pages(endpoint,field)
+        def invoke(f,r=receipt):return prepare_review(f,version,source,run,r,True,False,False,False,True)
+        with patch("cafe_core_independent_pilot.prepare",return_value=info):
+            self.assertEqual(invoke(ManagedFake()),info)
+            for key in ("artifactSha256","manifestSha256","runtimeSha256","proofSha256","setupArtifactSha256","setupSha256","setupProofSha256"):
+                with self.assertRaises(ValueError):invoke(ManagedFake(),{**receipt,key:"0"*64})
+            for field,value in (("runId",1),("runAttempt",2),("source","0"*40)):
+                with self.assertRaises(ValueError):invoke(ManagedFake(),{**receipt,field:value})
+            for mutation in (lambda j:j.pop(),lambda j:j.append(j[0]),lambda j:j[0].update(run_attempt=2),lambda j:j[0].update(status="waiting"),lambda j:j[0].update(conclusion="failure"),lambda j:j[0]["steps"].clear(),lambda j:j[-1].update(conclusion="success")):
+                f=ManagedFake();mutation(f.jobs)
+                with self.assertRaises(ValueError):invoke(f)
+            f=ManagedFake();f.rows["actions/runs/"+run]["triggering_actor"]["login"]="github-actions[bot]"
+            with self.assertRaises(ValueError):invoke(f)
+            f=ManagedFake();f.release_list=[{"tag_name":receipt["tag"],"draft":True}]
+            with self.assertRaises(ValueError):invoke(f)
+            tag="cafe-github-core-v"+MANAGED_SPLASH_BASE_VERSION
+            for field,value in (("id",1),("immutable",False),("draft",True),("prerelease",False),("tag_name","other")):
+                f=ManagedFake();f.rows["releases/tags/"+tag][field]=value
+                with self.assertRaises(ValueError):invoke(f)
+            f=ManagedFake();f.rows["releases/tags/"+tag]["assets"][0]["digest"]="sha256:"+"0"*64
+            with self.assertRaises(ValueError):invoke(f)
+            for modes in ((False,False,False,False),(True,True,False,False),(True,False,True,False),(True,False,False,True)):
+                with self.assertRaises(ValueError):prepare_review(ManagedFake(),version,source,run,receipt,*modes,True)
     def test_receipt_exact(self):
         self.assertEqual(decode_receipt(json.dumps(R)),R)
         for raw in (json.dumps({**R,"extra":True}),json.dumps({**R,"runAttempt":True}),json.dumps({**R,"proofSha256":"bad"}),json.dumps(R)[:-1]+',"source":"'+SOURCE+'"}'):

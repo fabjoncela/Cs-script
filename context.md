@@ -554,6 +554,18 @@ separate. Existing shortcuts, targets, receipts and closed managed archive
 contracts are unchanged; raw BAT association and shortcut artwork need a
 separate verified migration, not a registry workaround.
 
+**Exact Core 29.1 native FC comparator admission (review only):** The separate
+owner-dispatched independent startup comparator admits only the verified
+Core 29.1 build `52410265135` from `1e6552b007500252e623d8bafd2402e7745ea643`
+against the exact immutable Core 28.4 public Setup/runtime pair. It checks the
+closed nine-job build inventory, exact retained receipts, public baseline pins
+and existing native proof/Setup gates. All three actual launches per version
+must settle with fresh Backend and ownerless main windows; candidate requires
+at least one bounded exact same-PID pre-main native FC observation. Missing
+or ambiguous evidence cannot establish successful splash acceptance. The
+receipt is review-only, not routine publication, installed state or paired
+acceptance. Historical 28.2/28.3/28.4 comparison lanes remain unchanged.
+
 **Managed tagged-build gate correction (review source):** The first tagged Home
 29.1 build (run 52410265261) passed the strict fixture aggregate, but Actions'
 implicit transitive success check skipped `candidate` because the Core-only

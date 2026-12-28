@@ -9,7 +9,7 @@ param([Parameter(Mandatory)][ValidatePattern('\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z'
       [ValidatePattern('\A[a-f0-9]{64}\z')][string]$CompanionSha256,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$CompanionProofSha256,
       [ValidatePattern('\A[a-f0-9]{40}\z')][string]$RepairSource,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$RepairSha256,
       [ValidatePattern('\A[a-f0-9]{64}\z')][string]$RepairProofSha256,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$RestoreSha256,
-      [ValidatePattern('\A[a-f0-9]{64}\z')][string]$RestoreProofSha256,[switch]$IndependentStartupReview,[switch]$MatchedStartupReview,[switch]$DiagnosticStagesReview,[switch]$CombinedFunctionalReview,[switch]$Post370ComparisonReview,[switch]$SplashComparisonReview,[switch]$Manual282Review,[switch]$Manual284Review,[switch]$Entry273Review,[switch]$Repair273Review,
+      [ValidatePattern('\A[a-f0-9]{64}\z')][string]$RestoreProofSha256,[switch]$IndependentStartupReview,[switch]$MatchedStartupReview,[switch]$DiagnosticStagesReview,[switch]$CombinedFunctionalReview,[switch]$Post370ComparisonReview,[switch]$SplashComparisonReview,[switch]$ManagedSplashComparisonReview,[switch]$Manual282Review,[switch]$Manual284Review,[switch]$Entry273Review,[switch]$Repair273Review,
       [ValidateSet('LegacyReopenV1','DispatchRetainV1')][string]$PriorRollbackMode,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$PriorEntrySha256)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
@@ -144,7 +144,11 @@ try{
     if($SplashComparisonReview){$phase='splash comparison role'}
     $splashCandidateSource='75374d24dc44967bd4273fb01dd5d3f04715636a' # Exact merged splash candidate source.
     $inlineSplashSource='b06dada5f4ddfb99d2c0775122f2371801d10ba8' # Independently verified Core28.4 retained build.
-    if($SplashComparisonReview -and ($splashCandidateSource -cnotmatch '\A[a-f0-9]{40}\z' -or -not $Post370ComparisonReview -or -not $IndependentStartupReview -or -not $DiagnosticStagesReview -or $MatchedStartupReview -or $CombinedFunctionalReview -or $Manual282Review -or $Manual284Review -or $Entry273Review -or $Repair273Review -or
+    if($ManagedSplashComparisonReview -and (-not $SplashComparisonReview -or -not $Post370ComparisonReview -or -not $IndependentStartupReview -or -not $DiagnosticStagesReview -or $MatchedStartupReview -or $CombinedFunctionalReview -or $Manual282Review -or $Manual284Review -or $Entry273Review -or $Repair273Review -or
+   $Scenario -cne 'Setup' -or
+   -not (($Published -and $FirstVersion -ceq '2026.12.28.4' -and $FirstSource -ceq 'b06dada5f4ddfb99d2c0775122f2371801d10ba8') -or
+         (-not $Published -and $FirstVersion -ceq '2026.12.29.1' -and $FirstSource -ceq '1e6552b007500252e623d8bafd2402e7745ea643')))){throw 'Wrong exact Core 29.1 managed splash comparison reviewer.'}
+    if($SplashComparisonReview -and -not $ManagedSplashComparisonReview -and ($splashCandidateSource -cnotmatch '\A[a-f0-9]{40}\z' -or -not $Post370ComparisonReview -or -not $IndependentStartupReview -or -not $DiagnosticStagesReview -or $MatchedStartupReview -or $CombinedFunctionalReview -or $Manual282Review -or $Manual284Review -or $Entry273Review -or $Repair273Review -or
        $Scenario -cne 'Setup' -or
        -not (($Published -and $FirstVersion -ceq '2026.12.28.2' -and $FirstSource -ceq 'b32b7c1bc2d9e2c480c648de003afd355829b31d') -or
              (-not $Published -and $FirstVersion -ceq '2026.12.28.3' -and $FirstSource -ceq $splashCandidateSource) -or
@@ -231,7 +235,7 @@ try{
         # Do not launch a pre-measurement window that would warm this profile.
         if($link -match '[%!?^&"]'){throw 'Unsafe fixture shortcut path.'}
         . (Join-Path $PSScriptRoot 'Invoke-HostedCoreMatchedStartupTrial.ps1')
-        Measure-HostedCoreMatchedWindow $link $expectedBat $ExpectedSid $version 1 -RequireStages -Post370Comparison -SplashComparison
+        Measure-HostedCoreMatchedWindow $link $expectedBat $ExpectedSid $version 1 -RequireStages -Post370Comparison -SplashComparison -ManagedSplashComparison:$ManagedSplashComparisonReview
     }else{
     $timingStamp=if($IndependentStartupReview){Join-Path $local ("CafeFirstWindow-"+[guid]::NewGuid().ToString("N")+".stamp")}else{$null}
     $watch=Start-HostedCoreWindowObserver $expectedBat $ExpectedSid $timingStamp
@@ -290,7 +294,7 @@ try{
     if($DiagnosticStagesReview){
         $phase='exact diagnostic stage measurement'
         . (Join-Path $PSScriptRoot 'Invoke-HostedCoreMatchedStartupTrial.ps1')
-        foreach($i in $(if($SplashComparisonReview){2,3}else{1,2,3})){Measure-HostedCoreMatchedWindow $link $expectedBat $ExpectedSid $version $i -RequireStages -Post370Comparison:$Post370ComparisonReview -SplashComparison:$SplashComparisonReview -RequireCompileLayout:($compileLayoutReview -or $lazyToolsReview -or $lazySettingsReview)}
+        foreach($i in $(if($SplashComparisonReview){2,3}else{1,2,3})){Measure-HostedCoreMatchedWindow $link $expectedBat $ExpectedSid $version $i -RequireStages -Post370Comparison:$Post370ComparisonReview -SplashComparison:$SplashComparisonReview -ManagedSplashComparison:$ManagedSplashComparisonReview -RequireCompileLayout:($compileLayoutReview -or $lazyToolsReview -or $lazySettingsReview)}
     }
 
     if($Scenario -ceq 'EntryMaintenance' -or $background){

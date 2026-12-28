@@ -47,6 +47,48 @@ INLINE_SPLASH_RECEIPT={
     "setupSha256":"fd43884e2de0d0cd8941649dd2315e617cf8d7ec8470eab8f723624eb0b91d50",
     "setupProofSha256":"92267c4988964b0f8073bd21a693ba203c1403310c85a5db733c5cf98bfcbf7a",
 }
+# Fixed managed native FC comparison: only the independently verified owner build.
+MANAGED_SPLASH_VERSION="2026.12.29.1"
+MANAGED_SPLASH_SOURCE="1e6552b007500252e623d8bafd2402e7745ea643"
+MANAGED_SPLASH_RECEIPT={
+    "tag":"cafe-github-core-v"+MANAGED_SPLASH_VERSION,"source":MANAGED_SPLASH_SOURCE,"runId":52410265135,"runAttempt":1,
+    "artifactId":18098536053,"artifactSha256":"888142d0c048d2e6d68af9f37cb0e4f20e7829a5eaaab291a8f86dfeadf8a11e",
+    "manifestSha256":"685365a2cf1f98c8f0ca0b5470d516101b1effad3fdfd1fd40861c692ae23bae",
+    "runtimeSha256":"050c13b079241272fae110d6ac39e3f1f92a90e3d4289bf1967eebc2f8858853",
+    "proofSha256":"9b3f5d839b41c57fd646948d86e07800548028bea879d9bac95945686a87f8bb",
+    "setupArtifactId":18097592404,"setupArtifactSha256":"181cfb079dde33b32a19945d12800c967878a2428f6a38c499e7c9dbd9a22695",
+    "setupSha256":"150b6e02e8e5cf63e04f87f0383d4211edc83e2c56321f42754e213b97b982af",
+    "setupProofSha256":"686095d27d93e1e433c4a362c604e10e14c1cc6d02acdcc60df36523894ce248",
+}
+MANAGED_SPLASH_BASE_VERSION=INLINE_SPLASH_VERSION
+MANAGED_SPLASH_BASE_SOURCE=INLINE_SPLASH_SOURCE
+# Actual public immutable .28.4 bytes independently read back and verified.
+MANAGED_SPLASH_BASE_PINS={
+    "cafe-github-core-v"+MANAGED_SPLASH_BASE_VERSION:{"cafe-core-runtime.manifest.json":INLINE_SPLASH_RECEIPT["manifestSha256"],"cafe-core-runtime.zip":INLINE_SPLASH_RECEIPT["runtimeSha256"],"runtime-proof.jsonl":INLINE_SPLASH_RECEIPT["proofSha256"]},
+    "cafe-github-core-setup-v"+MANAGED_SPLASH_BASE_VERSION:{"cafe-core-setup.zip":INLINE_SPLASH_RECEIPT["setupSha256"],"core-setup-proof.jsonl":INLINE_SPLASH_RECEIPT["setupProofSha256"]},
+}
+MANAGED_SPLASH_BASE_IDS={"cafe-github-core-v"+MANAGED_SPLASH_BASE_VERSION:501442772,"cafe-github-core-setup-v"+MANAGED_SPLASH_BASE_VERSION:501443487}
+MANAGED_SPLASH_JOB_STEPS={
+    "fixture-center-starter":("Disposable Center, release-locator and Starter fixtures",),
+    "fixture-package":("Disposable package, proof and first-install fixtures",),
+    "fixture-home-lifecycle":("Disposable Home lifecycle, update and settings fixtures",),
+    "fixture-core-extra":("Review only Internet Cafe setup, foreground update and release separation",),
+    "fixtures":("Verify exact fixture inventory and aggregate refusal behavior","Require every selected fixture family to succeed"),
+    "candidate":("Build exact family and version from reviewed source","Attest exact manifest and runtime ZIP","Verify genuine GitHub proofs and exercise rejection","Build the exact setup closure only for the Core tag","Attest the Core setup archive independently of the runtime","Verify the setup archive without enrolling or installing","Retain the independently verified Core setup candidate separately","Build exact Control Center companion from reviewed source","Attest exact Control Center companion","Verify exact companion proof","Retain verified Control Center candidate separately","Retain only verified review inputs"),
+}
+MANAGED_SPLASH_SKIPPED_JOBS=("center-status-only-candidate","continue-routine","publish-home")
+
+def assert_managed_splash_jobs(jobs):
+    expected={**{name:"success" for name in MANAGED_SPLASH_JOB_STEPS},**{name:"skipped" for name in MANAGED_SPLASH_SKIPPED_JOBS}}
+    if len(jobs)!=len(expected): raise ValueError("Exact managed splash build job inventory changed")
+    for name,conclusion in expected.items():
+        rows=[j for j in jobs if j.get("name")==name]
+        if len(rows)!=1 or rows[0].get("run_attempt")!=1 or rows[0].get("status")!="completed" or rows[0].get("conclusion")!=conclusion:
+            raise ValueError("Exact managed splash build job evidence changed")
+        for step in MANAGED_SPLASH_JOB_STEPS.get(name,()):
+            if len([v for v in rows[0].get("steps",[]) if v.get("name")==step and v.get("conclusion")=="success"])!=1:
+                raise ValueError("Exact managed splash fixture or proof step absent")
+
 SPLASH_BASE_VERSION="2026.12.28.2"
 SPLASH_BASE_SOURCE="b32b7c1bc2d9e2c480c648de003afd355829b31d"
 SPLASH_BASE_PINS={
@@ -93,8 +135,11 @@ def decode_receipt(raw):
 def prepare_review(api,version,source,run_id,r,diagnostic=False,comparison=False,functional=False,post370=False,splash=False):
     if splash and (not diagnostic or comparison or functional or post370):
         raise ValueError("Splash comparison requires its separate diagnostic Setup mode")
+    managed_splash=splash and version==MANAGED_SPLASH_VERSION
     if splash:
-        if version==SPLASH_VERSION:
+        if managed_splash:
+            splash_source,splash_receipt=MANAGED_SPLASH_SOURCE,MANAGED_SPLASH_RECEIPT
+        elif version==SPLASH_VERSION:
             splash_source,splash_receipt=SPLASH_SOURCE,SPLASH_RECEIPT
         elif version==INLINE_SPLASH_VERSION:
             splash_source,splash_receipt=INLINE_SPLASH_SOURCE,INLINE_SPLASH_RECEIPT
@@ -127,7 +172,7 @@ def prepare_review(api,version,source,run_id,r,diagnostic=False,comparison=False
     if (version,source)!=expected or (r["tag"],r["source"],str(r["runId"]))!=("cafe-github-core-v"+version,source,run_id):
         raise ValueError("Unexpected reviewed Core startup candidate")
     info=prepare(api,version,source,run_id)
-    baseline=(SPLASH_BASE_VERSION,SPLASH_BASE_SOURCE) if splash else (COMPARISON_VERSION,COMPARISON_SOURCE) if post370 or compile_layout else (BASE_VERSION,BASE_SOURCE)
+    baseline=(MANAGED_SPLASH_BASE_VERSION,MANAGED_SPLASH_BASE_SOURCE) if managed_splash else (SPLASH_BASE_VERSION,SPLASH_BASE_SOURCE) if splash else (COMPARISON_VERSION,COMPARISON_SOURCE) if post370 or compile_layout else (BASE_VERSION,BASE_SOURCE)
     if (info["prior_version"],info["prior_source"])!=baseline:
         raise ValueError("Expected exact immutable Core baseline")
     if (info["artifact_id"],info["artifact_sha"],info["setup_artifact_id"],info["setup_artifact_sha"])!=(str(r["artifactId"]),r["artifactSha256"],str(r["setupArtifactId"]),r["setupArtifactSha256"]):
@@ -141,6 +186,7 @@ def prepare_review(api,version,source,run_id,r,diagnostic=False,comparison=False
         raise ValueError("Splash build triggering owner changed")
     if post370 or compile_layout or splash:
         jobs=api.pages("actions/runs/"+run_id+"/jobs","jobs")
+        if managed_splash: assert_managed_splash_jobs(jobs)
         for name in ("fixtures","candidate"):
             found=[j for j in jobs if j["name"]==name]
             if len(found)!=1 or found[0].get("run_attempt")!=r["runAttempt"] or found[0].get("conclusion")!="success":
@@ -154,8 +200,10 @@ def prepare_review(api,version,source,run_id,r,diagnostic=False,comparison=False
         occupied={r["tag"],"cafe-github-core-setup-v"+version}
         if any(item["tag_name"] in occupied for item in api.pages("releases",None)):
             raise ValueError("Post370 candidate release destination is occupied")
-    for tag,pins in (SPLASH_BASE_PINS if splash else POST370_BASE_PINS if post370 or compile_layout else BASE_PINS).items():
+    for tag,pins in (MANAGED_SPLASH_BASE_PINS if managed_splash else SPLASH_BASE_PINS if splash else POST370_BASE_PINS if post370 or compile_layout else BASE_PINS).items():
         public=api.get("releases/tags/"+tag)
+        if managed_splash and (public.get("id")!=MANAGED_SPLASH_BASE_IDS[tag] or public.get("tag_name")!=tag or public.get("draft") is not False or public.get("prerelease") is not True or not public.get("published_at")):
+            raise ValueError("Exact managed splash public baseline identity changed")
         actual={a["name"]:a["digest"] for a in public["assets"]}
         if len(public["assets"])!=len(pins) or public.get("immutable") is not True or actual!={k:"sha256:"+v for k,v in pins.items()}:
             raise ValueError("Baseline asset identity changed")
@@ -185,7 +233,9 @@ def main():
         raise ValueError("Only first-attempt exact owner splash diagnostic comparison")
     result=prepare_review(api,os.environ["CORE_VERSION"],os.environ["CORE_SOURCE"],os.environ["CORE_BUILD_RUN"],r,diagnostic,comparison,functional,post370,splash)
     if splash:
-        result["comparison_receipt"]=json.dumps({"version":SPLASH_BASE_VERSION,"source":SPLASH_BASE_SOURCE,"assets":SPLASH_BASE_PINS},separators=(",",":"))
+        managed_splash=result["version"]==MANAGED_SPLASH_VERSION
+        baseline_version,baseline_source,baseline_pins=(MANAGED_SPLASH_BASE_VERSION,MANAGED_SPLASH_BASE_SOURCE,MANAGED_SPLASH_BASE_PINS) if managed_splash else (SPLASH_BASE_VERSION,SPLASH_BASE_SOURCE,SPLASH_BASE_PINS)
+        result["comparison_receipt"]=json.dumps({"version":baseline_version,"source":baseline_source,"assets":baseline_pins},separators=(",",":"))
     if post370 or (result["version"],result["source"])==(COMPILE_LAYOUT_VERSION,COMPILE_LAYOUT_SOURCE):
         result["comparison_receipt"]=json.dumps({"version":COMPARISON_VERSION,"source":COMPARISON_SOURCE,"assets":POST370_BASE_PINS},separators=(",",":"))
     if comparison:
