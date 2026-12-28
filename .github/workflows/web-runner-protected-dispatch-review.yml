@@ -1,0 +1,33 @@
+name: Review exact retained Runner protected dispatcher and held proof wrapper
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/web-runner-retained-*.yml'
+      - '.github/workflows/web-runner-release.yml'
+      - '.github/workflows/web-runner-protected-dispatch-review.yml'
+      - 'tools/cafe_runner_protected_dispatch.py'
+      - 'tools/cafe_runner_hosted_materialize.py'
+      - 'tools/test_cafe_runner_protected_dispatch.py'
+      - 'tools/Test-CafeRunnerHostedPublisherFence.ps1'
+      - 'web-runner/retained-publisher/**'
+permissions:
+  contents: read
+jobs:
+  dispatcher-fixtures:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: python3 -B -m unittest discover -s tools -p test_cafe_runner_protected_dispatch.py
+  held-proof-path-fixtures:
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - shell: powershell
+        run: ./tools/Test-CafeRunnerHostedPublisherFence.ps1

@@ -63,7 +63,7 @@ Even FreshProviderProtectionObserved is evidence only: actual protected
 workflow and independent release orchestrator are not admitted here.
 No existing Core/Home environment or credential may be reused.
 
-There is no workflow_dispatch publisher, environment reference, exported
+At the original disarmed primitive checkpoint, there was no workflow_dispatch publisher, environment reference, exported
 writer or real credential/provider route. Module-private scope alone is
 not a security boundary. A separate reviewed live orchestrator must
 enforce the genuine gate, exact build proof/approval and #517 readback
@@ -123,4 +123,10 @@ prerequisite and genuine protected owner approval remain separate prerequisites.
 The later actual typed provider field observation permits a future
 independent authenticated policy read; no environment was configured
 by this source. No production
-publisher, environment, Latest switch or readiness flag was changed.
+publisher, environment, Latest switch or readiness flag was changed by that checkpoint.
+
+The later [default-off hosted protected route](HOSTED-PROTECTED-ROUTE.md) separately
+reviews the genuine bot dispatch, held proof and native transaction. The actual
+dedicated environment was provisioned separately; neither source review nor
+its existence grants publication authority. No activation or dispatch is
+claimed; exact private read credential and genuine owner review remain required.
