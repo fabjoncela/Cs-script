@@ -37,6 +37,19 @@ are refused. Retain the returned original receipt for rollback.
 
 1. Independently verify this reviewed exact source and all actual artifacts.
    Run only in fresh Windows PowerShell 5.1, no profile, standard owner.
+   Before any module import or local consent prompt, dot-source
+   `Initialize-CafeCenterAttendedHostReview.ps1` by the exact reviewed
+   absolute path (use `[IO.Path]::Combine`, not a command that still depends
+   on module autoload). This process-only host bootstrap explicitly imports
+   the real fixed OS Management/Utility/Security manifests and verifies
+   command provenance. It does not change user/machine environment, waive
+   controller hash or Authenticode, or run any owner operation. A refused
+   bootstrap means stop. A visible PowerShell 7-parent-launched child
+   previously stopped before consent at the missing controller SHA command;
+   no live stage occurred. The real WinPS 5.1 incompatible-module-path
+   fixture verifies SHA, Authenticode, JSON and admission import, and the
+   genuine retained proof disposable fixture passed after bootstrap. This
+   remains separate from actual visible attended installation acceptance.
    With old .19 canonical selection still exact, explicitly authorize
    `Install-CafeVerifiedStatusOnlyHolder` with the three exact retained
    artifact directories. Record its returned identity/digest; stop if any
