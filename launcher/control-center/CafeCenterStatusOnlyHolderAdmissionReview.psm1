@@ -31,7 +31,7 @@ function Initialize-HolderAdmissionNative {
  $fenceCode=$script:Utf.GetString([IO.File]::ReadAllBytes((Join-Path $PSScriptRoot 'native/InstalledSelectionPathFence.cs'))).Replace(([string][char]13+[char]10),[string][char]10)
  $leaseCode=$script:Utf.GetString([IO.File]::ReadAllBytes((Join-Path $PSScriptRoot 'native/StandaloneRemovalCore.cs'))).Replace(([string][char]13+[char]10),[string][char]10)
  if((Get-HolderAdmissionSha $script:Utf.GetBytes($fenceCode)) -cne '04b391dc8eb819dbf66c01feafa92aafe02d0105e10ec080fa28dc34d1e57e19' -or
-    (Get-HolderAdmissionSha $script:Utf.GetBytes($leaseCode)) -cne '29f386aa4dd90c8bcbf6bd6d4a04b890f05a2c9592cdb04576afefc6190edf27'){throw 'Exact native admission source differs.'}
+    (Get-HolderAdmissionSha $script:Utf.GetBytes($leaseCode)) -cne 'cb74ddd0620ff5f802526f252b48ad32b93e0734752fae92184c6aeb58877e8e'){throw 'Exact native admission source differs.'}
  Add-Type -TypeDefinition $fenceCode
  $types=Add-Type -TypeDefinition $leaseCode -ReferencedAssemblies System.Security.dll -PassThru
  $script:Lease=@($types|Where-Object FullName -ceq 'CafeLauncher.CenterStandalone.ExactFileLease')
@@ -42,6 +42,19 @@ function Get-HolderAdmissionNativeIdentity([string]$Path,[string]$Digest){
  $flags=[Reflection.BindingFlags]'Static,NonPublic';$instance=[Reflection.BindingFlags]'Instance,NonPublic'
  $f=$script:Lease[0].GetMethod('ReadProof',$flags).Invoke($null,@($Path,$Digest,[int]65536))
  try{$script:Lease[0].GetProperty('Identity',$instance).GetValue($f,$null)}finally{$f.Dispose()}
+}
+function Get-HolderAdmissionVerifiedLinkIdentity($Shell,[string]$Path,[string]$Digest,[string]$Exe,[string]$Arguments,[string]$Slot){
+ $flags=[Reflection.BindingFlags]'Static,NonPublic';$instance=[Reflection.BindingFlags]'Instance,NonPublic'
+ $f=$script:Lease[0].GetMethod('ReadProof',$flags).Invoke($null,@($Path,$Digest,[int]65536))
+ try{
+  if(-not (& $script:Install {param($s,$p,$e,$a,$d) Test-CenterShortcut $s $p $e $a $d} $Shell $Path $Exe $Arguments $Slot)){throw 'Exact held shortcut metadata rejected.'}
+  $script:Lease[0].GetProperty('Identity',$instance).GetValue($f,$null)
+ }finally{$f.Dispose()}
+}
+function Publish-HolderAdmissionExactLink([string]$From,[string]$To,[string]$Digest,[string]$Identity){
+ $flags=[Reflection.BindingFlags]'Static,NonPublic';$instance=[Reflection.BindingFlags]'Instance,NonPublic'
+ $f=$script:Lease[0].GetMethod('DeleteOriginalLink',$flags).Invoke($null,@($From,$Identity,$Digest))
+ try{if(-not [bool]$script:Lease[0].GetMethod('RenameHeldLink',$instance).Invoke($f,@($From,$To))){throw 'Exact separate no-replace shortcut publication refused.'}}finally{$f.Dispose()}
 }
 function Remove-HolderAdmissionExactLink([string]$Path,[string]$Digest,[string]$Identity){
  $flags=[Reflection.BindingFlags]'Static,NonPublic';$instance=[Reflection.BindingFlags]'Instance,NonPublic'
@@ -106,6 +119,26 @@ function Test-HolderAdmissionSlot([string]$Directory,$Bytes,[bool]$ProofOnly=$fa
   try{foreach($name in $names){$p=Join-Path $Directory $name;$f=[IO.FileStream]::new($p,'Open','Read','Read');try{if(-not $fence.ExactFile($f,$p) -or (Get-HolderAdmissionSha (Read-HolderAdmissionHeld $f 4MB)) -cne $script:Pins[$name][1]){return $false}}finally{$f.Dispose()}};return $fence.Matches()}finally{$fence.Dispose()}
  }catch{return $false}
 }
+function Open-HolderAdmissionExactSlots([string]$Slot,[string]$ProofSlot){
+ $holds=[Collections.Generic.List[IDisposable]]::new()
+ try{
+  foreach($spec in @(@($Slot,@($script:Pins.Keys|Where-Object {$_ -cne 'holder-proof.jsonl'})),@($ProofSlot,@('holder-proof.jsonl')))){
+   $fence=[CafeLauncher.CenterNative.InstalledSelectionPathFence]::Hold($spec[0]);$holds.Add($fence)
+   if(@(Get-ChildItem -LiteralPath $spec[0] -Force).Count -ne $spec[1].Count){throw 'Exact retained slot inventory differs.'}
+   foreach($name in $spec[1]){
+    $p=Join-Path $spec[0] $name;$f=[IO.FileStream]::new($p,'Open','Read','Read');$holds.Add($f)
+    if(-not $fence.ExactFile($f,$p) -or (Get-HolderAdmissionSha (Read-HolderAdmissionHeld $f 4MB)) -cne $script:Pins[$name][1]){throw 'Exact retained slot bytes differ.'}
+   }
+   if(-not $fence.Matches()){throw 'Exact slot path differs.'}
+  }
+  return ,$holds
+ }catch{foreach($h in $holds){$h.Dispose()};throw}
+}
+function Confirm-HolderAdmissionPublishedLink($Shell,[string]$Link,[string]$Digest,[string]$Identity,[string]$Exe,[string]$Arguments,[string]$Slot){
+ $result=[pscustomobject]@{Status='HolderStagedLinkUnconfirmed';LinkDigest=$Digest;LinkIdentity=$Identity;OperationAuthority='None'}
+ try{if((Get-HolderAdmissionVerifiedLinkIdentity $Shell $Link $Digest $Exe $Arguments $Slot) -ceq $Identity){$result.Status='HolderStaged'}}catch{}
+ $result
+}
 function Stage-HolderAdmissionSlot([string]$Parent,$Bytes,[bool]$ProofOnly=$false){
  & $script:Install {param($p) Assert-CenterInstallPath $p $true -AllowMissing} $Parent
  $null=[IO.Directory]::CreateDirectory($Parent)
@@ -141,10 +174,11 @@ function Stage-HolderAdmissionAt([string]$Root,[string]$Programs,$Bytes,[bool]$F
  if(Test-Path -LiteralPath $link){throw 'Existing separate holder shortcut preserved; review required.'}
  $cf=Open-HolderAdmissionDirectoryGuard $center;$pf=$null
  try{$pf=Open-HolderAdmissionDirectoryGuard $Programs}catch{Close-HolderAdmissionDirectoryGuard $cf;throw}
- $shell=$null;$lnk=$null
+ $shell=$null;$lnk=$null;$slotHolds=$null
  try{
   $slot=Stage-HolderAdmissionSlot $holderParent $Bytes
-  $null=Stage-HolderAdmissionSlot $proofParent $Bytes $true
+  $proofSlot=Stage-HolderAdmissionSlot $proofParent $Bytes $true
+  $slotHolds=Open-HolderAdmissionExactSlots $slot $proofSlot
   $entry=Join-Path $slot 'CafeControlCenterStatusOnlyHolder.ps1'
   $argsText=New-HolderAdmissionArguments $entry $script:HolderDigest $Fixture
   if($argsText.Length -gt 1023){throw 'Separate holder shortcut arguments too long.'}
@@ -153,38 +187,128 @@ function Stage-HolderAdmissionAt([string]$Root,[string]$Programs,$Bytes,[bool]$F
   $shell=New-Object -ComObject WScript.Shell;$lnk=$shell.CreateShortcut($tmp)
   $lnk.TargetPath=$exe;$lnk.Arguments=$argsText;$lnk.WorkingDirectory=$slot;$lnk.Description='Cafe Control Center (verified)';$lnk.WindowStyle=1;$lnk.Hotkey='';$lnk.Save()
   [void][Runtime.InteropServices.Marshal]::ReleaseComObject($lnk);$lnk=$null
-  if(-not (& $script:Install {param($s,$p,$e,$a,$d) Test-CenterShortcut $s $p $e $a $d} $shell $tmp $exe $argsText $slot) -or -not(Test-HolderAdmissionDirectoryGuard $cf) -or -not(Test-HolderAdmissionDirectoryGuard $pf)){throw 'Separate holder shortcut rejected.'}
-  $digest=(Get-FileHash -LiteralPath $tmp).Hash.ToLowerInvariant();$id=Get-HolderAdmissionNativeIdentity $tmp $digest
-  [IO.File]::Move($tmp,$link)
-  if(-not (& $script:Install {param($s,$p,$e,$a,$d) Test-CenterShortcut $s $p $e $a $d} $shell $link $exe $argsText $slot)){throw 'Separate holder shortcut unconfirmed.'}
-  if((Get-HolderAdmissionNativeIdentity $link $digest) -cne $id){throw 'Separate holder shortcut identity unconfirmed.'}
-  [pscustomobject]@{Status='HolderStaged';LinkDigest=$digest;LinkIdentity=$id;OperationAuthority='None'}
- }finally{if($lnk){[void][Runtime.InteropServices.Marshal]::ReleaseComObject($lnk)};if($shell){[void][Runtime.InteropServices.Marshal]::ReleaseComObject($shell)};Close-HolderAdmissionDirectoryGuard $pf;Close-HolderAdmissionDirectoryGuard $cf}
+  $digest=(Get-FileHash -LiteralPath $tmp).Hash.ToLowerInvariant()
+  $id=Get-HolderAdmissionVerifiedLinkIdentity $shell $tmp $digest $exe $argsText $slot
+  if(-not(Test-HolderAdmissionDirectoryGuard $cf) -or -not(Test-HolderAdmissionDirectoryGuard $pf) -or (-not $Fixture -and -not(Test-HolderAdmissionIdle $Root))){throw 'Separate holder shortcut rejected.'}
+  Publish-HolderAdmissionExactLink $tmp $link $digest $id
+  # The handle-bound no-replace rename published only the previously validated
+  # object. Preserve its rollback receipt even if postpublication observation fails.
+  $result=Confirm-HolderAdmissionPublishedLink $shell $link $digest $id $exe $argsText $slot
+  if(-not(Test-HolderAdmissionSlot $slot $Bytes) -or -not(Test-HolderAdmissionSlot $proofSlot $Bytes $true) -or -not(Test-HolderAdmissionDirectoryGuard $cf) -or -not(Test-HolderAdmissionDirectoryGuard $pf)){$result.Status='HolderStagedScopeUnconfirmed'}
+  $result
+ }finally{if($slotHolds){foreach($h in $slotHolds){$h.Dispose()}};if($lnk){[void][Runtime.InteropServices.Marshal]::ReleaseComObject($lnk)};if($shell){[void][Runtime.InteropServices.Marshal]::ReleaseComObject($shell)};Close-HolderAdmissionDirectoryGuard $pf;Close-HolderAdmissionDirectoryGuard $cf}
 }
 function Remove-HolderAdmissionAt([string]$Root,[string]$Programs,[string]$Digest,[string]$Identity,[bool]$Fixture=$false){
  $center=Join-Path $Root 'ControlCenter';$slot=Join-Path (Join-Path $center 'StatusOnlyHolder') $script:HolderDigest
  $entry=Join-Path $slot 'CafeControlCenterStatusOnlyHolder.ps1';$link=Join-Path $Programs 'Cafe Control Center - Verified status.lnk'
  $cf=Open-HolderAdmissionDirectoryGuard $center;$pf=$null
- try{$pf=Open-HolderAdmissionDirectoryGuard $Programs}catch{Close-HolderAdmissionDirectoryGuard $cf;throw};$shell=$null
+ try{$pf=Open-HolderAdmissionDirectoryGuard $Programs}catch{Close-HolderAdmissionDirectoryGuard $cf;throw};$shell=$null;$slotHolds=$null
  try{
-  if(-not(Test-HolderAdmissionSlot $slot $null)){throw 'Exact retained holder slot required for rollback.'}
+  $proofSlot=Join-Path (Join-Path $center 'StatusOnlyHolderProofs') $script:HolderDigest
+  $slotHolds=Open-HolderAdmissionExactSlots $slot $proofSlot
   $exe=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe';$argsText=New-HolderAdmissionArguments $entry $script:HolderDigest $Fixture
   $shell=New-Object -ComObject WScript.Shell
   if(-not (& $script:Install {param($s,$p,$e,$a,$d) Test-CenterShortcut $s $p $e $a $d} $shell $link $exe $argsText $slot) -or -not(Test-HolderAdmissionDirectoryGuard $cf) -or -not(Test-HolderAdmissionDirectoryGuard $pf)){throw 'Separate holder rollback metadata rejected.'}
   if((Get-HolderAdmissionNativeIdentity $link $Digest) -cne $Identity){throw 'Separate holder rollback identity differs.'}
   Remove-HolderAdmissionExactLink $link $Digest $Identity
   if(Test-Path -LiteralPath $link){throw 'Separate holder rollback unconfirmed.'}
+  if(-not(Test-HolderAdmissionSlot $slot $null) -or -not(Test-HolderAdmissionSlot $proofSlot $null $true)){return 'HolderShortcutRemovedScopeUnconfirmed'}
   'HolderShortcutRemoved; exact holder slot/proof retained'
- }finally{if($shell){[void][Runtime.InteropServices.Marshal]::ReleaseComObject($shell)};Close-HolderAdmissionDirectoryGuard $pf;Close-HolderAdmissionDirectoryGuard $cf}
+ }finally{if($slotHolds){foreach($h in $slotHolds){$h.Dispose()}};if($shell){[void][Runtime.InteropServices.Marshal]::ReleaseComObject($shell)};Close-HolderAdmissionDirectoryGuard $pf;Close-HolderAdmissionDirectoryGuard $cf}
+}
+$script:DesktopLoaded=$false
+function Test-CafeCenterHolderAdmissionDesktop([int]$Session) {
+    try{
+        if(-not $script:DesktopLoaded){
+            if('CafeCenterHolderAdmissionDesktop' -as [type]){return $false}
+            Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+
+public static class CafeCenterHolderAdmissionDesktop {
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SessionRow { public int SessionId; public IntPtr Name; public int State; }
+    [DllImport("wtsapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool WTSEnumerateSessions(IntPtr server, int reserved, int version, out IntPtr rows, out int count);
+    [DllImport("wtsapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool WTSQuerySessionInformation(IntPtr server, int session, int info, out IntPtr data, out int size);
+    [DllImport("wtsapi32.dll")] private static extern void WTSFreeMemory(IntPtr data);
+    [DllImport("user32.dll")] private static extern IntPtr OpenInputDesktop(uint flags, bool inherit, uint access);
+    [DllImport("user32.dll")] private static extern bool CloseDesktop(IntPtr desktop);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool GetUserObjectInformation(IntPtr obj, int index, StringBuilder text, int length, out int needed);
+    public static bool IsOnlyActiveUnlocked(int requested) {
+        IntPtr rows; int count;
+        if (!WTSEnumerateSessions(IntPtr.Zero, 0, 1, out rows, out count) || rows == IntPtr.Zero) return false;
+        try {
+            if (count < 1 || count > 1024) return false;
+            int size = Marshal.SizeOf(typeof(SessionRow));
+            bool found = false;
+            for (int i = 0; i < count; i++) {
+                var row = (SessionRow)Marshal.PtrToStructure(IntPtr.Add(rows, i * size), typeof(SessionRow));
+                if (row.SessionId == 0 || row.State == 6 || row.State == 9) continue; // service, listener, down
+                // Deliberately conservative: another active, disconnected,
+                // or not-understood desktop defers, without reading its user.
+                if (row.SessionId != requested || row.State != 0 || found) return false;
+                found = true;
+            }
+            if (!found) return false;
+        } finally { WTSFreeMemory(rows); }
+        IntPtr data; int length;
+        if (!WTSQuerySessionInformation(IntPtr.Zero, requested, 8, out data, out length) || data == IntPtr.Zero) return false;
+        try { if (length < 4 || Marshal.ReadInt32(data) != 0) return false; }
+        finally { WTSFreeMemory(data); }
+        IntPtr desktop = OpenInputDesktop(0, false, 1);
+        if (desktop == IntPtr.Zero) return false;
+        try {
+            var name = new StringBuilder(128); int needed;
+            return GetUserObjectInformation(desktop, 2, name, name.Capacity * 2, out needed) &&
+                String.Equals(name.ToString(), "Default", StringComparison.OrdinalIgnoreCase);
+        } finally { CloseDesktop(desktop); }
+    }
+}
+'@ -ErrorAction Stop
+            $script:DesktopLoaded=$true
+        }
+        return [CafeCenterHolderAdmissionDesktop]::IsOnlyActiveUnlocked($Session)
+    }catch{return $false}
+}
+
+function Test-HolderAdmissionModeText([string]$Text){
+    try {
+        if($Text.Length -lt 2 -or $Text.Length -gt 1MB -or -not $Text.TrimStart().StartsWith('{',[StringComparison]::Ordinal)){return $false}
+        $count=0
+        foreach($key in [regex]::Matches($Text,'"(?:[^"\\]|\\.)*"\s*:')){
+            $name=($key.Value -replace '\s*:$','').Trim('"')
+            # Refuse escaped property keys rather than guess whether they
+            # alias an existing Environment key in the JSON parser.
+            if($name.IndexOf([char]92) -ge 0){return $false}
+            if([string]::Equals($name,'Environment',[StringComparison]::OrdinalIgnoreCase)){
+                if(-not [string]::Equals($name,'Environment',[StringComparison]::Ordinal)){return $false}
+                $count++
+            }
+        }
+        if($count -ne 1){return $false}
+        $mode=ConvertFrom-Json -InputObject $Text -ErrorAction Stop
+        return ($mode -isnot [array] -and $mode.Environment -is [string] -and [string]::Equals($mode.Environment,'HomePC',[StringComparison]::Ordinal))
+    }catch{return $false}
 }
 function Test-HolderAdmissionIdle([string]$Root){
  try{
   if(Get-Process -Name cs2 -ErrorAction SilentlyContinue){return $false}
+  $self=[Diagnostics.Process]::GetCurrentProcess();try{if(-not(Test-CafeCenterHolderAdmissionDesktop $self.SessionId)){return $false}}finally{$self.Dispose()}
   $mode=Join-Path $Root 'DeviceSettings.json';$controller=Join-Path $Root 'Managed\entry\CafeManagedUpdateHost.exe'
   & $script:Install {param($p) Assert-CenterInstallPath $p $false} $mode
   & $script:Install {param($p) Assert-CenterInstallPath $p $false} $controller
-  if((Get-Content -LiteralPath $mode -Raw|ConvertFrom-Json).Environment -cne 'HomePC' -or (Get-FileHash -LiteralPath $controller).Hash.ToLowerInvariant() -cne '93de6e284b72ee3408f48f8bd6f4da2307a0202f936b3f3a22d974108238d894'){return $false}
-  $p=Join-Path $Root 'HomeRemote\AgentStatus.json';if((Get-Item -LiteralPath $p).Length -gt 4096){return $false};$r=Get-Content -LiteralPath $p -Raw|ConvertFrom-Json
+  if((Get-Item -LiteralPath $mode).Length -gt 1MB -or -not(Test-HolderAdmissionModeText (Get-Content -LiteralPath $mode -Raw)) -or (Get-FileHash -LiteralPath $controller).Hash.ToLowerInvariant() -cne '93de6e284b72ee3408f48f8bd6f4da2307a0202f936b3f3a22d974108238d894'){return $false}
+  $p=Join-Path $Root 'HomeRemote\AgentStatus.json'; & $script:Install {param($p) Assert-CenterInstallPath $p $false} $p
+  $sf=[CafeLauncher.CenterNative.InstalledSelectionPathFence]::Hold([IO.Path]::GetDirectoryName($p))
+  try{$f=[IO.FileStream]::new($p,'Open','Read','Read');try{
+   if(-not $sf.ExactFile($f,$p)){return $false}
+   $json=$script:Utf.GetString((Read-HolderAdmissionHeld $f 4096)).TrimStart([char]0xfeff)
+   if(-not $sf.Matches()){return $false};$r=ConvertFrom-Json -InputObject $json
+  }finally{$f.Dispose()}}finally{$sf.Dispose()}
   $now=[DateTime]::UtcNow.Ticks
   if($r.version -ne 1 -or $r.updated -isnot [long] -or $r.updated -gt $now -or $now-$r.updated -gt [TimeSpan]::FromSeconds(10).Ticks -or $r.lastPoll -isnot [long] -or $r.lastPoll -gt $now -or $now-$r.lastPoll -gt [TimeSpan]::FromSeconds(12).Ticks -or
      $r.connection -cne 'online' -or $r.ready -isnot [bool] -or -not $r.ready -or $r.paused -isnot [bool] -or $r.paused -or $r.advancedBusy -isnot [bool] -or $r.advancedBusy){return $false}
@@ -203,20 +327,21 @@ function Install-CafeVerifiedStatusOnlyHolder {
  $canonical=& $script:Install {param($r,$p) Open-CenterBindingSelection $r $p} $paths.Root $paths.Programs
  try{
   if(-not $PSCmdlet.ShouldProcess('Current Windows account','Stage verified separate read-only Center holder shortcut (preserve canonical .19)')){return 'NotApproved'}
-  $activity=$null;$gate=$null
+  $activity=$null;$gate=$null;$desktop=$null
   try{
    # Nonblocking existing operation fences, canonical order; never create or
    # force release a live lock. Only verified distinct holder files change.
-   $ap=Join-Path $paths.Root 'Managed\activity.lock';$gp=Join-Path $paths.Root 'ControlCenter\install.lock'
+   $ap=Join-Path $paths.Root 'Managed\activity.lock';$gp=Join-Path $paths.Root 'ControlCenter\install.lock';$dp=Join-Path $paths.Root 'Managed\desktop-session.lock'
    & $script:Install {param($p) Assert-CenterInstallPath $p $false} $ap
    & $script:Install {param($p) Assert-CenterInstallPath $p $false} $gp
-   try{$activity=[IO.FileStream]::new($ap,'Open','ReadWrite','None');$gate=[IO.FileStream]::new($gp,'Open','ReadWrite','None')}catch{return 'Deferred or not idle'}
+   & $script:Install {param($p) Assert-CenterInstallPath $p $false} $dp
+   try{$activity=[IO.FileStream]::new($ap,'Open','ReadWrite','None');$gate=[IO.FileStream]::new($gp,'Open','ReadWrite','None');$desktop=[IO.FileStream]::new($dp,'Open','ReadWrite','None')}catch{return 'Deferred or not idle'}
    if(-not(Test-HolderAdmissionIdle $paths.Root) -or ($before -cne (& $script:Install {param($r) Get-CafeCenterBindingCommitSnapshot $r {Read-CafeCenterBindingTaskRoute}} $paths.Root))){return 'Deferred or not idle'}
    $result=Stage-HolderAdmissionAt $paths.Root $paths.Programs $bytes
-   $after=& $script:Install {param($r) Get-CafeCenterBindingCommitSnapshot $r {Read-CafeCenterBindingTaskRoute}} $paths.Root
-   if($before -cne $after){$result.Status='HolderStagedScopeUnconfirmed'}
+   try{$after=& $script:Install {param($r) Get-CafeCenterBindingCommitSnapshot $r {Read-CafeCenterBindingTaskRoute}} $paths.Root
+    if($before -cne $after){$result.Status='HolderStagedScopeUnconfirmed'}}catch{$result.Status='HolderStagedScopeUnconfirmed'}
    return $result
-  }finally{if($gate){$gate.Dispose()};if($activity){$activity.Dispose()}}
+  }finally{if($desktop){$desktop.Dispose()};if($gate){$gate.Dispose()};if($activity){$activity.Dispose()}}
  }finally{$canonical.Held.Dispose();$canonical.LinkHeld.Dispose()}
 }
 function Remove-CafeVerifiedStatusOnlyHolderShortcut {
@@ -226,16 +351,17 @@ function Remove-CafeVerifiedStatusOnlyHolderShortcut {
  $before=& $script:Install {param($r) Get-CafeCenterBindingCommitSnapshot $r {Read-CafeCenterBindingTaskRoute}} $paths.Root
  if(-not $before -or -not(Test-HolderAdmissionIdle $paths.Root)){return 'Deferred or not idle'}
  if(-not $PSCmdlet.ShouldProcess('Current Windows account','Remove only the exact separately staged holder shortcut; retain all verified files')){return 'NotApproved'}
- $activity=$null;$gate=$null
+ $activity=$null;$gate=$null;$desktop=$null
  try{
-  $ap=Join-Path $paths.Root 'Managed\activity.lock';$gp=Join-Path $paths.Root 'ControlCenter\install.lock'
+  $ap=Join-Path $paths.Root 'Managed\activity.lock';$gp=Join-Path $paths.Root 'ControlCenter\install.lock';$dp=Join-Path $paths.Root 'Managed\desktop-session.lock'
   & $script:Install {param($p) Assert-CenterInstallPath $p $false} $ap
   & $script:Install {param($p) Assert-CenterInstallPath $p $false} $gp
-  try{$activity=[IO.FileStream]::new($ap,'Open','ReadWrite','None');$gate=[IO.FileStream]::new($gp,'Open','ReadWrite','None')}catch{return 'Deferred or not idle'}
+   & $script:Install {param($p) Assert-CenterInstallPath $p $false} $dp
+  try{$activity=[IO.FileStream]::new($ap,'Open','ReadWrite','None');$gate=[IO.FileStream]::new($gp,'Open','ReadWrite','None');$desktop=[IO.FileStream]::new($dp,'Open','ReadWrite','None')}catch{return 'Deferred or not idle'}
   if(-not(Test-HolderAdmissionIdle $paths.Root) -or ($before -cne (& $script:Install {param($r) Get-CafeCenterBindingCommitSnapshot $r {Read-CafeCenterBindingTaskRoute}} $paths.Root))){return 'Deferred or not idle'}
   $result=Remove-HolderAdmissionAt $paths.Root $paths.Programs $LinkDigest $LinkIdentity
   if($before -cne (& $script:Install {param($r) Get-CafeCenterBindingCommitSnapshot $r {Read-CafeCenterBindingTaskRoute}} $paths.Root)){return 'HolderShortcutRemovedScopeUnconfirmed'}
   return $result
- }finally{if($gate){$gate.Dispose()};if($activity){$activity.Dispose()}}
+ }finally{if($desktop){$desktop.Dispose()};if($gate){$gate.Dispose()};if($activity){$activity.Dispose()}}
 }
 Export-ModuleMember -Function Install-CafeVerifiedStatusOnlyHolder,Remove-CafeVerifiedStatusOnlyHolderShortcut

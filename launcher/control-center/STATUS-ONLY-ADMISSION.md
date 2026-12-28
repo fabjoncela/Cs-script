@@ -15,7 +15,7 @@ then uses only the resulting exact bytes. Runtime ownership is not inferred
 from the build. It has two explicit default-high-confirmation local exports,
 requires fresh standard owner Home state, retained Controller 26.6, closed
 CS2 and matching fresh ready idle local agent report, and holds the existing
-nonblocking activity/install gates without forcing an Agent exit. It snapshots
+nonblocking activity/install/desktop-session gates with the actual single-active-unlocked Default desktop gate without forcing an Agent exit. It snapshots
 existing pair, runtime/task/binding state before and after; no changes to
 those files or the existing canonical shortcut are performed.
 
@@ -23,7 +23,7 @@ The separate staging route creates only the distinct digest slot
 `StatusOnlyHolder/<holder digest>/` with seven exact files, and retains the
 holder's own independent proof outside it in
 `StatusOnlyHolderProofs/<holder digest>/holder-proof.jsonl`.
-Held native ancestor identities guard the transaction. Existing conflicting
+Held native ancestor identities guard the transaction. Every exact slot/proof leaf stays held through link publication and rollback. The COM metadata is checked against the same held, digested native object before a no-replace handle-bound rename; crossed identity or a pre-existing destination refuses. If later readback is uncertain, return only the actual original identity/digest for review, never overwrite or delete an unknown replacement. Existing conflicting
 slots or shortcuts are refused rather than overwritten; interrupted partial
 slots are never selected or automatically repaired. The only new shortcut
 is `Cafe Control Center - Verified status.lnk`, verified against the separately
@@ -72,7 +72,7 @@ The actual disposable standard Windows PowerShell 5.1 fixture used all real
 retained independently attested artifacts, verified the five subjects,
 staged the exact seven-file holder and external proof, created and read a
 real distinct COM shortcut, refused an existing shortcut and same-byte
-foreign native identity, then removed only the exact original handle.
+foreign native identity, crossed publication source and existing destination; held slot/proof prevented replacement, session-zero desktop refused, and a postpublish mismatch retained only the original rollback receipt. Then removed only the exact original handle.
 The canonical sentinel stayed unchanged. No native host, production
 Programs, real installed state or user control was invoked. Hosted PR
 source gate only parses the attended surface; it is not actual paired
