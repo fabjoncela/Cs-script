@@ -30,6 +30,7 @@ $sourceRef="refs/tags/$($approved.tag)"
 $tag=if($setup){"cafe-github-core-setup-v$Version"}else{$approved.tag}
 if(-not $env:GH_TOKEN){throw 'A Core release credential is required.'}
 $gh=(Get-Command gh.exe -CommandType Application -ErrorAction Stop).Source
+Import-Module (Join-Path $PSScriptRoot 'CafePromotionParallelReads.psm1') -Force -DisableNameChecking
 $names=if($setup){@('cafe-core-setup.zip','core-setup-proof.jsonl')}else{@('cafe-core-runtime.manifest.json','cafe-core-runtime.zip','runtime-proof.jsonl')}
 $limits=if($setup){@(2MB,4MB)}else{@(8KB,16MB,4MB)}
 $held=[Collections.Generic.List[IO.FileStream]]::new()
@@ -177,11 +178,17 @@ try{
         Assert-CafePairLatest
     }
     Assert-CafePublishPolicy
-    $run=Read-CafeApi "actions/runs/$($approved.runId)"
-    $artifact=Read-CafeApi "actions/artifacts/$($approved.SelectedArtifactId)"
-    $jobs=(Read-CafeApi "actions/runs/$($approved.runId)/jobs").jobs
+    $metadata=Invoke-CafePromotionReadBatch $gh ([ordered]@{
+        Run=@('api','--hostname','github.com',"repos/$repo/actions/runs/$($approved.runId)")
+        Artifact=@('api','--hostname','github.com',"repos/$repo/actions/artifacts/$($approved.SelectedArtifactId)")
+        Jobs=@('api','--hostname','github.com',"repos/$repo/actions/runs/$($approved.runId)/jobs")
+        Listed=@('api','--hostname','github.com',"repos/$repo/actions/runs/$($approved.runId)/artifacts?name=$($approved.SelectedArtifactName)")
+    })
+    $run=$metadata.Run | ConvertFrom-Json -ErrorAction Stop
+    $artifact=$metadata.Artifact | ConvertFrom-Json -ErrorAction Stop
+    $jobs=($metadata.Jobs | ConvertFrom-Json -ErrorAction Stop).jobs
     Assert-CafeCorePromotionRun $approved $run $artifact $jobs
-    $listed=Read-CafeApi "actions/runs/$($approved.runId)/artifacts?name=$($approved.SelectedArtifactName)"
+    $listed=$metadata.Listed | ConvertFrom-Json -ErrorAction Stop
     if($listed.total_count -ne 1 -or @($listed.artifacts).Count -ne 1 -or $listed.artifacts[0].id -ne $approved.SelectedArtifactId){
         throw 'The approved artifact must be the single named package in the original run.'
     }
@@ -213,14 +220,15 @@ try{
     }
     $subjects=if($setup){@($names[0])}else{@($names[0],$names[1])}
     $proofName=if($setup){$names[1]}else{$names[2]}
+    $proofCommands=[ordered]@{}
     foreach($name in $subjects){
-        $proof=@('attestation','verify',$files[$name].Path,'--bundle',$files[$proofName].Path,'--repo',$repo,
+        $proofCommands[$name]=@('attestation','verify',$files[$name].Path,'--bundle',$files[$proofName].Path,'--repo',$repo,
             '--signer-workflow',"$repo/.github/workflows/cafe-managed-github-release.yml",'--signer-digest',$approved.source,
             '--source-ref',$sourceRef,'--source-digest',$approved.source,'--cert-oidc-issuer','https://token.actions.githubusercontent.com',
             '--predicate-type','https://slsa.dev/provenance/v1','--deny-self-hosted-runners','--hostname','github.com')
-        & $gh @proof
-        if($LASTEXITCODE -ne 0){throw 'Internet Cafe Core package attestation rejected.'}
     }
+    $proofResults=Invoke-CafePromotionReadBatch $gh $proofCommands
+    foreach($name in $subjects){$proofResults[$name]}
     Assert-CafePublishPolicy
     Assert-CafeDestinationAbsent
     if($VerifyOnly){

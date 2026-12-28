@@ -58,3 +58,33 @@ and real disposable Windows ACL/path-fence fixtures. A separate local
 read-only check retrieved the actual original artifact, validated exact
 receipt bytes, and repeated genuine held three-subject proof. These are not
 owner review or actual protected publication.
+
+### Bounded read-only release inventory acceleration (review source)
+
+The fixed native transaction still re-reads the complete bounded release
+inventory at every original preflight and mutation boundary. Only the
+inventory's independent numbered HTTPS GETs can overlap: after a first full
+page, issue up to four consecutive page requests, consume each in page-number
+order, drain all responses and close requests before the next cohort. The
+unchanged page size (four), 64-KiB response cap and 100-page scan limit remain.
+Duplicate IDs, invalid JSON/metadata, missing or failed reads, contradictory
+nonempty pages after a short terminal page, destination ambiguity or a changed
+closing first-page identity refuse without retry. The additional first-page
+recheck detects common concurrent insertion/deletion/tag changes; it is not a
+claim of an atomic GitHub listing snapshot. There is no cached policy or
+inventory, no parallel release mutation, and no changed tag/draft/upload/
+immutable-non-Latest/Latest or genuine owner approval/byte-proof order.
+
+Read-only authenticated GitHub inventory evidence on December 29 showed 88
+release rows in 22 full pages and a serial CLI scan took 8.472 s, excluding the
+native scanner's necessary final empty page. The original retained candidate
+workflow took 52 s total (run 52159625225); branching off its one-second build
+would add runner setup/checkout overhead, while the protected publisher and
+published acceptance had not yet run. The native no-socket fixture exercises
+23 original serial reads (including the terminal empty page) against the same
+logical inventory, up to three harmless terminal-tail reads and one additional
+first-page closure check. It measures simulated per-request delay, verifies
+four outstanding GETs, and runs the original full seven-write transaction
+sequence plus multi-page/duplicate/head-change/failure/pagination negatives.
+Actual hosted publication time has not been established. This is source/local
+fixture work only; it does not arm or dispatch the 0.7.18 protected release.

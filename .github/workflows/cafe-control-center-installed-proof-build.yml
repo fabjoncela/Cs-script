@@ -6,6 +6,8 @@ on:
       - 'launcher/control-center/native/installed_proof_plan.py'
       - 'launcher/control-center/native/test_installed_proof_plan.py'
       - 'launcher/control-center/native/Prepare-InstalledProofBuild.ps1'
+      - 'launcher/control-center/Prepare-CafeCenterHostedSameBytesFixture.ps1'
+      - 'launcher/control-center/*HostedArchiveJoin*'
       - 'launcher/control-center/native/ManagedReleaseFixtureEvidence.psm1'
       - 'launcher/control-center/native/Test-ManagedReleaseFixtureEvidence.ps1'
       - 'launcher/control-center/native/Build-InstalledProofReadOnly.ps1'
@@ -76,6 +78,9 @@ jobs:
               if(-not $refused){throw 'Non-dispatch source reached proof build.'}
             }
           }
+      - name: Closed parallel archive result gate fixtures
+        shell: pwsh
+        run: ./launcher/control-center/Test-CafeCenterHostedArchiveJoin.ps1
       - name: Historical and exact parallel managed build metadata fixture
         shell: powershell
         run: ./launcher/control-center/native/Test-ManagedReleaseFixtureEvidence.ps1
