@@ -553,3 +553,11 @@ eligibility; actual Explorer grouping and visual paired acceptance remain
 separate. Existing shortcuts, targets, receipts and closed managed archive
 contracts are unchanged; raw BAT association and shortcut artwork need a
 separate verified migration, not a registry workaround.
+
+
+**Control Center durable installed-only status (review source):**
+The [durable installed-status review](launcher/control-center/DURABLE-INSTALLED-STATUS-REVIEW.md)
+implements a private dynamic current-selection and immutable retained-proof
+correlation slice, with closed version-only receipt and no live authority.
+Genuine Home 28.4/28.5 disposable proof tests passed; a separately attested
+host, real paired observation and reviewed UI migration remain required.
