@@ -91,6 +91,9 @@ function Get-CafeCoreReleaseInventoryState([string]$Tag,[int]$ExitCode,[object[]
     foreach($row in $Rows){
         if([string]$row -cnotmatch '\A([^\s]+)\t([1-9][0-9]{0,18})\z'){throw 'Malformed Core release inventory response.'}
         $rowTag=$Matches[1];$rowId=[long]$Matches[2]
+        if($ExpectedReleaseId -gt 0 -and $rowId -eq $ExpectedReleaseId -and $rowTag -cne $Tag){
+            throw 'Core release destination is occupied, changed or ambiguous; inspect before continuing.'
+        }
         if($rowTag -ceq $Tag){$matching+=@($rowId)}
     }
     # A successful, well-formed list can briefly omit the newly returned own

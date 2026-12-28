@@ -115,10 +115,12 @@ $duplicate=[pscustomobject]@{ExitCode=0;Rows=@("$tag`t123","$tag`t123")}
 $otherDuplicate=[pscustomobject]@{ExitCode=0;Rows=@("$tag`t123","$tag`t124")}
 $malformed=[pscustomobject]@{ExitCode=0;Rows=@('malformed row')}
 $failedRead=[pscustomobject]@{ExitCode=1;Rows=@("other-tag`t42")}
+$foreignOwnId=[pscustomobject]@{ExitCode=0;Rows=@("other-tag`t123")}
+$exactAndForeignOwnId=[pscustomobject]@{ExitCode=0;Rows=@("$tag`t123","other-tag`t123")}
 Test-CreatedInventoryWait 'immediate exact' @($exact) 1 1 0 $true
 Test-CreatedInventoryWait 'transient missing then exact' @($missing,$missing,$exact) 3 3 2 $true
 Test-CreatedInventoryWait 'persistent missing' @($missing) 4 4 3 $false
-foreach($s in @($wrong,$duplicate,$otherDuplicate,$malformed,$failedRead)){Test-CreatedInventoryWait 'immediate nonretryable' @($s,$exact) 1 1 0 $false}
+foreach($s in @($wrong,$duplicate,$otherDuplicate,$malformed,$failedRead,$foreignOwnId,$exactAndForeignOwnId)){Test-CreatedInventoryWait 'immediate nonretryable' @($s,$exact) 1 1 0 $false}
 Test-CreatedInventoryWait 'missing then wrong ID' @($missing,$wrong,$exact) 2 2 1 $false
 Test-CreatedInventoryWait 'direct readback changed after missing' @($missing,$exact) 1 2 1 $false 2
 # Actual publisher call site: retry occurs only for the initial pristine
