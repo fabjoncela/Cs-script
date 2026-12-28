@@ -115,6 +115,7 @@ try{
             [Environment]::SetEnvironmentVariable($key,$null,'Process')
         }
     }
+    if($SplashComparisonReview){$phase='standard user profile'}
     $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
     $desktop=[Environment]::GetFolderPath([Environment+SpecialFolder]::DesktopDirectory)
     if(-not $local -or -not $desktop -or $local -notmatch '(?i)\\CafeCoreTest[a-f0-9]{8}\\AppData\\Local\z'){
@@ -130,11 +131,17 @@ try{
         throw 'Wrong exact manual Core 28.2 review inputs.'
     }
     if(($lazyToolsReview -or ($lazySettingsReview -and -not $Manual282Review)) -and (-not $IndependentStartupReview -or -not $DiagnosticStagesReview -or -not $Post370ComparisonReview -or $MatchedStartupReview -or $CombinedFunctionalReview -or $Scenario -cne 'Setup' -or $Published)){throw 'Wrong exact lazy tab comparison reviewer.'}
+    # The trusted hosted supervisor already checked owner/attempt before
+    # creating this fresh alternate-credential process. Windows deliberately
+    # creates its own environment. Only exact role/source/mode and genuine
+    # standard-user identity/profile/proof belong to this child.
+    if($SplashComparisonReview){$phase='splash comparison role'}
     $splashCandidateSource='75374d24dc44967bd4273fb01dd5d3f04715636a' # Exact merged splash candidate source.
     if($SplashComparisonReview -and ($splashCandidateSource -cnotmatch '\A[a-f0-9]{40}\z' -or -not $Post370ComparisonReview -or -not $IndependentStartupReview -or -not $DiagnosticStagesReview -or $MatchedStartupReview -or $CombinedFunctionalReview -or $Manual282Review -or $Entry273Review -or $Repair273Review -or
-       $Scenario -cne 'Setup' -or $env:GITHUB_ACTOR -cne 'fabjoncela' -or $env:GITHUB_TRIGGERING_ACTOR -cne 'fabjoncela' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or
+       $Scenario -cne 'Setup' -or
        -not (($Published -and $FirstVersion -ceq '2026.12.28.2' -and $FirstSource -ceq 'b32b7c1bc2d9e2c480c648de003afd355829b31d') -or
              (-not $Published -and $FirstVersion -ceq '2026.12.28.3' -and $FirstSource -ceq $splashCandidateSource)))){throw 'Wrong exact Core splash comparison reviewer.'}
+    if($SplashComparisonReview){$phase='standard user profile'}
     if($Post370ComparisonReview -and -not $SplashComparisonReview -and (-not $IndependentStartupReview -or -not $DiagnosticStagesReview -or $MatchedStartupReview -or $CombinedFunctionalReview -or $Scenario -cne 'Setup' -or
        -not (($Published -and $FirstVersion -ceq '2026.12.25.3' -and $FirstSource -ceq 'e2f6603aa53de71f3bdcd5db4e2a8c3ad24ac5ea') -or
              (-not $Published -and (($FirstVersion -ceq '2026.12.26.1' -and $FirstSource -ceq '2a20e9f41fdb992a6cea383fd09bf736663f08a9') -or $lazyToolsReview -or $lazySettingsReview))))){throw 'Wrong exact Post370 comparison reviewer.'}
