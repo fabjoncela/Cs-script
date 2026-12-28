@@ -126,6 +126,7 @@ The dedicated `.github/workflows/cafe-managed-github-release.yml` prepares exact
 Build-only review runs do not publish or activate a package. Production Home publication is separately protected and publishes checked immutable assets without making them Latest. Do not use a review archive, old unsigned candidate or throwaway key to replace an installed publisher, task or pairing. See `launcher/managed/GITHUB-RUNTIME-RELEASE-REVIEW.md` for intake and provenance.
 
 The separate FutureAuto49 build-only review archive uses a closed 50-leaf source inventory and refuses a changed native maintenance adapter script coordinate; that fixed script is verified in the independently built controller resource set. Legacy42 source and reader remain separate. See `launcher/managed/FUTURE-AUTO49-REVIEW-DELIVERY.md`; this branch adds no production activation.
+This local reconciliation follow-up changes only the build-only workflow's branch gate and both provenance source-ref checks to its own exact review branch. Main's original review workflow remains unchanged; the new route still needs independent final source approval and has not been dispatched.
 The portable redirect and lifecycle guards reject v2, v3 and v4 controller rebind recovery markers before allowing ordinary startup or removal paths.
 
 ## Backend integration in the current launcher

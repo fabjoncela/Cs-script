@@ -1,14 +1,17 @@
 # Isolated FutureAuto49 review delivery (not an installer)
 
-The local `review/auto49-reconcile-current` branch combines this disarmed
-review source with `origin/main` at `a1c1e4e`. The merge retained the current
+The local `review/auto49-hosted-reconciled-20261228` branch starts from
+`review/auto49-reconcile-current`, which combines this disarmed review
+source with `origin/main` at `a1c1e4e`. The merge retained the current
 Home 27.4 native parent-exit observation. Commit `33b8881` pins the merged
 Home Agent bytes in the portable launcher and advances its release marker to
 `2026.12.26.12`. A terminal native
 parent now refuses Controller maintenance preparation and acknowledgment;
 the disconnected local maintenance fixture covers both refusals. The fixed
-manual workflow still accepts only its original named review branch, so this
-reconciliation branch cannot be dispatched as a build candidate. The closed
+manual workflow on `main` still accepts only its original named review branch.
+This separate local branch changes its own three ref checks to
+`review/auto49-hosted-reconciled-20261228` for a possible new, exact-source
+hosted build-only review. It has not been pushed or dispatched. The closed
 FutureAuto49 archive fixture and local recovery/rollback tests pass. At exact
 source `33b8881`, a local Home runtime package prepared for attestation and an
 unsigned native Controller candidate built with synthetic version
@@ -63,10 +66,13 @@ committed native boot identity, genuine persistent same-pair acceptance and
 safe reconciliation of the dormant controller-bound Starter remain separate
 required work.
 
-Main executes no Auto49 review job automatically because the fixed ref gate
-accepts only the named review branch and an exact owner dispatch. Reconcile
-the newer local source and review its exact workflow ref before any further
-build; the successful older build is not proof of the merged local code.
+Main executes no Auto49 review job automatically because its fixed ref gate
+accepts only the original named review branch and an exact owner dispatch.
+The new branch's workflow still requires a manually supplied reviewed source
+SHA matching the checked-out commit, first-attempt owner dispatch, one review
+version and a lower floor. Independent review of its final source/ref and
+hosted provenance remain necessary; the successful older build is not proof
+of the merged local code.
 Do not merge the V4 source stack into main to make the workflow dispatchable. Preserve
 historical Legacy42 production builder and verifier unchanged. This local
 reconciliation does not create a PR, publish, dispatch, add trust pins or authorize

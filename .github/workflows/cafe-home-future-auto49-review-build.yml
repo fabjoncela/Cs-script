@@ -18,7 +18,7 @@ permissions:
   contents: read
 jobs:
   review-only:
-    if: github.repository == 'fabjoncela/Cs-script' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/review/home-controller-future-auto49-delivery' && github.actor == 'fabjoncela' && github.triggering_actor == 'fabjoncela' && github.run_attempt == 1
+    if: github.repository == 'fabjoncela/Cs-script' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/review/auto49-hosted-reconciled-20261228' && github.actor == 'fabjoncela' && github.triggering_actor == 'fabjoncela' && github.run_attempt == 1
     runs-on: windows-2025
     timeout-minutes: 12
     permissions:
@@ -96,7 +96,7 @@ jobs:
           Copy-Item -LiteralPath $env:RUNTIME_BUNDLE -Destination $rp
           Copy-Item -LiteralPath $env:CONTROLLER_BUNDLE -Destination $cp
           function Assert-Proof([string]$asset,[string]$bundle){
-            & gh attestation verify $asset --bundle $bundle --repo fabjoncela/Cs-script --signer-workflow 'fabjoncela/Cs-script/.github/workflows/cafe-home-future-auto49-review-build.yml' --signer-digest $env:SOURCE --source-ref 'refs/heads/review/home-controller-future-auto49-delivery' --source-digest $env:SOURCE --cert-oidc-issuer 'https://token.actions.githubusercontent.com' --predicate-type 'https://slsa.dev/provenance/v1' --deny-self-hosted-runners --hostname github.com
+            & gh attestation verify $asset --bundle $bundle --repo fabjoncela/Cs-script --signer-workflow 'fabjoncela/Cs-script/.github/workflows/cafe-home-future-auto49-review-build.yml' --signer-digest $env:SOURCE --source-ref 'refs/heads/review/auto49-hosted-reconciled-20261228' --source-digest $env:SOURCE --cert-oidc-issuer 'https://token.actions.githubusercontent.com' --predicate-type 'https://slsa.dev/provenance/v1' --deny-self-hosted-runners --hostname github.com
             if($LASTEXITCODE -ne 0){throw 'Separate review-only provenance rejected.'}
           }
           Assert-Proof $manifest $rp
@@ -131,7 +131,7 @@ jobs:
           $asset=Join-Path $dir 'cafe-home-first-enrollment-auto49-review.zip'
           $proof=Join-Path $dir 'auto49-review-proof.jsonl'
           Copy-Item -LiteralPath $env:ARCHIVE_BUNDLE -Destination $proof
-          & gh attestation verify $asset --bundle $proof --repo fabjoncela/Cs-script --signer-workflow 'fabjoncela/Cs-script/.github/workflows/cafe-home-future-auto49-review-build.yml' --signer-digest $env:SOURCE --source-ref 'refs/heads/review/home-controller-future-auto49-delivery' --source-digest $env:SOURCE --cert-oidc-issuer 'https://token.actions.githubusercontent.com' --predicate-type 'https://slsa.dev/provenance/v1' --deny-self-hosted-runners --hostname github.com
+          & gh attestation verify $asset --bundle $proof --repo fabjoncela/Cs-script --signer-workflow 'fabjoncela/Cs-script/.github/workflows/cafe-home-future-auto49-review-build.yml' --signer-digest $env:SOURCE --source-ref 'refs/heads/review/auto49-hosted-reconciled-20261228' --source-digest $env:SOURCE --cert-oidc-issuer 'https://token.actions.githubusercontent.com' --predicate-type 'https://slsa.dev/provenance/v1' --deny-self-hosted-runners --hostname github.com
           if($LASTEXITCODE -ne 0){throw 'Auto49 archive review proof rejected.'}
           $p=Get-Content -LiteralPath (Join-Path $dir 'review-plan.json') -Raw | ConvertFrom-Json
           $plan=@{};foreach($f in $p.PSObject.Properties){$plan[$f.Name]=$f.Value}
