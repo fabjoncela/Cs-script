@@ -1,14 +1,14 @@
 #Requires -Version 5.1
 [CmdletBinding()]
-param([string]$CompanionArtifactDirectory,[string]$HostArtifactDirectory,[switch]$LastVerifiedReview)
+param([string]$CompanionArtifactDirectory,[string]$HostArtifactDirectory,[switch]$LastVerifiedReview,[switch]$ClosedDiagnosticsReview)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $root=Join-Path ([IO.Path]::GetTempPath()) ('CafeCenterStatusOnlyHolderFixture-'+[guid]::NewGuid().ToString('N'))
 $holder=Join-Path $root 'CafeControlCenterStatusOnlyHolder.ps1'
 try{
- $built=& (Join-Path $PSScriptRoot 'New-CafeCenterStatusOnlyHolder.ps1') -OutputDirectory $root -LastVerifiedReview:$LastVerifiedReview
- $expected=if($LastVerifiedReview){'981217abbd5a73ff688a1de8f3e91843ca56f43f986ef037e5e4eae35efabab1'}else{'534687a1711c6c6c5c42b709f03d1b377e3c00bc771181746cf92543d0205875'}
- $length=if($LastVerifiedReview){29763}else{26301}
+ $built=& (Join-Path $PSScriptRoot 'New-CafeCenterStatusOnlyHolder.ps1') -OutputDirectory $root -LastVerifiedReview:$LastVerifiedReview -ClosedDiagnosticsReview:$ClosedDiagnosticsReview
+ $expected=if($ClosedDiagnosticsReview){'8171345a0dffead15386aee2c0c88762b68f30e36022aa2c86070a44bc5b82e0'}elseif($LastVerifiedReview){'981217abbd5a73ff688a1de8f3e91843ca56f43f986ef037e5e4eae35efabab1'}else{'534687a1711c6c6c5c42b709f03d1b377e3c00bc771181746cf92543d0205875'}
+ $length=if($ClosedDiagnosticsReview){31410}elseif($LastVerifiedReview){29763}else{26301}
  if($built.Status -cne 'NeedsIndependentHolderAttestation' -or $built.Sha256 -cne $expected -or $built.Bytes -ne $length){throw 'Holder build differs.'}
  # Actual disposable COM shortcut metadata only, never launch or change real Programs.
  . (Join-Path $PSScriptRoot 'CafeCenterStatusOnlyHolderEntryReview.ps1')
@@ -35,6 +35,7 @@ try{
  # installed receipt, operational proof, or a real owner run.
  $functions=@('ConvertFrom-CafeHolderReceipt','New-CafeHolderRows')
  if($LastVerifiedReview){$functions+=@('Format-CafeHolderObservedUtc','Set-CafeHolderOutcome','Update-CafeHolderCapture')}
+ if($ClosedDiagnosticsReview){$functions+='Get-CafeHolderNativeFailure'}
  foreach($name in $functions){
   $fn=@($ast.EndBlock.Statements|Where-Object {$_ -is [Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -ceq $name})
   if($fn.Count -ne 1){throw 'Unexpected holder function identity.'};. ([scriptblock]::Create($fn[0].Extent.Text))
@@ -64,6 +65,19 @@ try{
   }
   $refused=$false;try{Set-CafeHolderOutcome $state $view 'Untrusted raw error'}catch{$refused=$true}
   if(-not $refused){throw 'Unclosed diagnostics category accepted.'}
+  if($ClosedDiagnosticsReview){
+   $reason='{"schema":1,"status":"InstalledProofUnavailable","reason":"ScopeFence"}'+"`r`n"
+   $label=Get-CafeHolderNativeFailure $reason 71
+   if($label -cne 'Native proof unavailable: ScopeFence'){throw 'Closed native gate lost.'}
+   Set-CafeHolderOutcome $state $view NativeNonzero 0 $label
+   if($view.Notice.Text -notmatch 'ScopeFence' -or $state.LastTicks -ne $t -or $state.Fresh){throw 'Closed gate projection differed.'}
+   foreach($bad in @($reason.Replace('ScopeFence','UntrustedSecretPath'),($reason+'extra'),$reason.Replace('ScopeFence','scopefence'))){
+    if((Get-CafeHolderNativeFailure $bad 71) -cne 'Native proof did not complete successfully'){throw 'Unclosed native output reported.'}
+   }
+   if((Get-CafeHolderNativeFailure $reason 0) -cne 'Native proof did not complete successfully' -or (Get-CafeHolderNativeFailure '' 69) -cne 'Native owner admission unavailable' -or (Get-CafeHolderNativeFailure '' 70) -cne 'Native containment or capture unavailable' -or (Get-CafeHolderNativeFailure '' 72) -cne 'Native bundle or host unavailable'){throw 'Native exit classification differed.'}
+   Set-CafeHolderOutcome $state $view NativeNonzero 0 'UntrustedSecretPath'
+   if($view.Notice.Text -match 'UntrustedSecretPath'){throw 'Unclosed failure label displayed.'}
+  }
  }
  $old=$ErrorActionPreference;$ErrorActionPreference='Continue';try{$normal=& powershell.exe -NoProfile -NonInteractive -File $holder 2>&1;$normalExit=$LASTEXITCODE}finally{$ErrorActionPreference=$old}
  if($normalExit -eq 0 -or ($normal|Out-String) -notmatch 'Independently admitted fixed holder entry required'){throw 'Scratch normal holder launch admitted.'}
