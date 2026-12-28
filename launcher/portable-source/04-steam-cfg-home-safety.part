@@ -1,0 +1,1080 @@
+function Get-SteamLibraryCachePath {
+    if ([string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) { return $null }
+    return (Join-Path $env:LOCALAPPDATA 'CafeLauncher\steam-library-cache.json')
+}
+function Read-SteamLibraryCache {
+    $cachePath=Get-SteamLibraryCachePath
+    if(-not $cachePath -or -not (Test-Path -LiteralPath $cachePath -PathType Leaf)){return @()}
+    try{
+        $item=Get-Item -LiteralPath $cachePath -ErrorAction Stop
+        if($item.Length -gt 65536){throw 'cache is too large'}
+        $cache=Get-Content -LiteralPath $cachePath -Raw -ErrorAction Stop|ConvertFrom-Json -ErrorAction Stop
+        if([int]$cache.SchemaVersion -ne 1 -or @($cache.Libraries).Count -gt 64){throw 'cache schema or entry count is invalid'}
+        $valid=New-Object 'System.Collections.Generic.List[string]'
+        # Deduplicate only this fresh scan; no negative path result is retained.
+        $checked=New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
+        foreach($entry in @($cache.Libraries)){
+            $path=[string]$entry
+            if([string]::IsNullOrWhiteSpace($path) -or $path -notmatch '^[A-Za-z]:\\'){continue}
+            if(-not $checked.Add($path)){continue}
+            $apps=Join-Path $path 'steamapps'
+            if((Test-Path -LiteralPath $path -PathType Container) -and
+               (Test-Path -LiteralPath $apps -PathType Container) -and
+               -not $valid.Contains($path)){$valid.Add($path)}
+        }
+        return $valid.ToArray()
+    }catch{
+        Write-Log ("Ignoring invalid Steam library cache: "+$_.Exception.Message) 'WARN'
+        return @()
+    }
+}
+function Write-SteamLibraryCache {
+    param([string[]]$Libraries)
+    $cachePath=Get-SteamLibraryCachePath
+    if(-not $cachePath){return}
+    $temporary=$null
+    try{
+        $directory=Split-Path -Parent $cachePath
+        if(-not (Test-Path -LiteralPath $directory -PathType Container)){
+            [void](New-Item -ItemType Directory -Path $directory -Force -ErrorAction Stop)
+        }
+        $unique=@($Libraries|Where-Object{$_}|Select-Object -Unique|Select-Object -First 64)
+        $json=@{SchemaVersion=1;UpdatedUtc=[DateTime]::UtcNow.ToString('o');Libraries=$unique}|ConvertTo-Json -Depth 3
+        $temporary=$cachePath+'.'+[Guid]::NewGuid().ToString('N')+'.tmp'
+        [IO.File]::WriteAllText($temporary,$json,(New-Object Text.UTF8Encoding($false)))
+        Move-Item -LiteralPath $temporary -Destination $cachePath -Force -ErrorAction Stop
+    }catch{
+        Write-Log ("Could not refresh Steam library cache: "+$_.Exception.Message) 'WARN'
+    }finally{
+        if($temporary -and (Test-Path -LiteralPath $temporary -PathType Leaf)){
+            Remove-Item -LiteralPath $temporary -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+function Get-SteamLibraryRoots {
+    $steamInstalls = New-Object 'System.Collections.Generic.List[string]'
+    $libraryRoots = New-Object 'System.Collections.Generic.List[string]'
+    $seenSteam = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $seenLibrary = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    # Exact normalized spelling for negative probes (case-sensitive directories
+    # can exist); positive root selection keeps its existing case-insensitive policy.
+    $checkedSteam=New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
+    $checkedVdfRoots=New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
+
+    $cachedRoots=@(Read-SteamLibraryCache)
+    foreach($cachedRoot in $cachedRoots){
+        if($seenLibrary.Add($cachedRoot)){$libraryRoots.Add($cachedRoot)}
+    }
+    if($cachedRoots.Count){Write-Log ("Revalidated "+$cachedRoots.Count+' Steam library path(s) from the local cache.')}
+
+    $registryKeys = @(
+        'HKCU:\Software\Valve\Steam',
+        'HKLM:\SOFTWARE\WOW6432Node\Valve\Steam',
+        'HKLM:\SOFTWARE\Valve\Steam'
+    )
+    $guessSteam = @(
+        "${env:ProgramFiles(x86)}\Steam",
+        "$env:ProgramFiles\Steam",
+        "${env:LOCALAPPDATA}\Steam",
+        "${env:SystemDrive}\Steam"
+    )
+    foreach ($key in $registryKeys) {
+        try {
+            $props = Get-ItemProperty -LiteralPath $key -ErrorAction Stop
+            foreach ($name in @('SteamPath', 'InstallPath', 'SteamExe')) {
+                $value = $props.$name
+                if (-not [string]::IsNullOrWhiteSpace($value)) {
+                    if ($name -eq 'SteamExe') { $value = Split-Path -Parent $value }
+                    $guessSteam += $value
+                }
+            }
+        } catch {}
+    }
+
+    try {
+        $steamProcesses = Get-Process -Name 'steam' -ErrorAction SilentlyContinue
+        foreach ($steamProcess in $steamProcesses) {
+            if ($steamProcess.Path) { $guessSteam += (Split-Path -Parent $steamProcess.Path) }
+        }
+    } catch {}
+
+    foreach ($drive in (Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyContinue)) {
+        if(($drive.DisplayRoot -and [string]$drive.DisplayRoot -match '^\\\\') -or
+           ([string]$drive.Root -match '^\\\\')){continue}
+        foreach ($folderName in @('SteamLibrary', 'Steam', 'Games\SteamLibrary', 'Games\Steam')) {
+            $guessSteam += (Join-Path $drive.Root $folderName)
+        }
+    }
+
+    foreach ($steamRoot in $guessSteam) {
+        if ([string]::IsNullOrWhiteSpace($steamRoot)) { continue }
+        $steamRoot = $steamRoot.Replace('/', '\').TrimEnd('\')
+        if(-not $checkedSteam.Add($steamRoot) -or $seenSteam.Contains($steamRoot)){continue}
+        if ((Test-Path -LiteralPath $steamRoot -PathType Container) -and $seenSteam.Add($steamRoot)) {
+            $steamInstalls.Add($steamRoot)
+        }
+    }
+
+    foreach ($steamRoot in $steamInstalls) {
+        if ($seenLibrary.Add($steamRoot)) { $libraryRoots.Add($steamRoot) }
+        $vdf = Join-Path $steamRoot 'steamapps\libraryfolders.vdf'
+        if (-not (Test-Path -LiteralPath $vdf -PathType Leaf)) { continue }
+        try {
+            $raw = Get-Content -LiteralPath $vdf -Raw -ErrorAction Stop
+            $matches = [regex]::Matches($raw, '(?m)^\s*"(?:path|\d+)"\s+"([^"\r\n]+)"')
+            foreach ($match in $matches) {
+                $root = $match.Groups[1].Value.Replace('\\', '\').Replace('/', '\').TrimEnd('\')
+                if ($root -match '^[A-Za-z]:\\' -and
+                    -not $seenLibrary.Contains($root) -and $checkedVdfRoots.Add($root) -and
+                    (Test-Path -LiteralPath $root -PathType Container) -and
+                    $seenLibrary.Add($root)) {
+                    $libraryRoots.Add($root)
+                }
+            }
+        } catch {
+            Write-Log "Could not read Steam library file $vdf`: $($_.Exception.Message)" "WARN"
+        }
+    }
+
+    Write-SteamLibraryCache -Libraries $libraryRoots.ToArray()
+    return $libraryRoots.ToArray()
+}
+function Find-CS2ConfigInsideInstall {
+    param([Parameter(Mandatory=$true)][string]$InstallRoot)
+    $root=[IO.Path]::GetFullPath($InstallRoot).TrimEnd('\')
+    $queue=New-Object 'System.Collections.Generic.Queue[object]'
+    $queue.Enqueue([pscustomobject]@{Path=$root;Depth=0})
+    $visited=0
+    $maxDirectories=1200
+    $maxDepth=8
+    while($queue.Count -gt 0 -and $visited -lt $maxDirectories){
+        $current=$queue.Dequeue();$visited++
+        if($current.Depth -ge $maxDepth){continue}
+        try{$children=@(Get-ChildItem -LiteralPath $current.Path -Directory -Force -ErrorAction Stop)}catch{continue}
+        foreach($child in $children){
+            if(($child.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0){continue}
+            if($child.Name -ieq 'cfg' -and $child.Parent.Name -ieq 'csgo' -and $child.Parent.Parent.Name -ieq 'game'){
+                $candidate=[IO.Path]::GetFullPath($child.FullName)
+                if($candidate.StartsWith($root+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)){
+                    Write-Log ("Found CS2 cfg folder by bounded search inside confirmed install: "+$candidate) 'WARN'
+                    return $candidate
+                }
+            }
+            if($visited+$queue.Count -lt $maxDirectories){$queue.Enqueue([pscustomobject]@{Path=$child.FullName;Depth=($current.Depth+1)})}
+        }
+    }
+    if($visited -ge $maxDirectories){Write-Log ("Bounded CS2 folder search stopped after "+$maxDirectories+' directories.') 'WARN'}
+    return $null
+}
+function Get-CS2InstallFromManifest {
+    param([Parameter(Mandatory=$true)][string]$LibraryRoot)
+    $manifestPath=Join-Path $LibraryRoot 'steamapps\appmanifest_730.acf'
+    if(-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)){return $null}
+    try{
+        $manifest=Get-Item -LiteralPath $manifestPath -ErrorAction Stop
+        if($manifest.Length -lt 1 -or $manifest.Length -gt 262144){throw 'manifest size is unexpected'}
+        $text=[IO.File]::ReadAllText($manifestPath)
+        $appIdMatch=[regex]::Match($text,'(?im)^\s*"appid"\s+"(\d+)"\s*$')
+        $installMatch=[regex]::Match($text,'(?im)^\s*"installdir"\s+"([^"\r\n]+)"\s*$')
+        if(-not $appIdMatch.Success -or $appIdMatch.Groups[1].Value -cne '730'){
+            throw 'manifest appid is missing or is not 730'
+        }
+        if(-not $installMatch.Success){throw 'manifest installdir is missing'}
+        $installDir=$installMatch.Groups[1].Value
+        if($installDir -notmatch '^[A-Za-z0-9 _.-]{1,120}$' -or $installDir -in @('.','..')){
+            throw 'manifest installdir is not a safe folder name'
+        }
+        $common=Join-Path (Join-Path $LibraryRoot 'steamapps') 'common'
+        $installRoot=[IO.Path]::GetFullPath((Join-Path $common $installDir)).TrimEnd('\')
+        $commonPrefix=[IO.Path]::GetFullPath($common).TrimEnd('\')+[IO.Path]::DirectorySeparatorChar
+        if(-not $installRoot.StartsWith($commonPrefix,[StringComparison]::OrdinalIgnoreCase)){
+            throw 'manifest install path is outside this Steam library'
+        }
+        $gameRoot=Join-Path $installRoot 'game'
+        $csgoRoot=Join-Path $gameRoot 'csgo'
+        $binRoot=Join-Path $gameRoot 'bin'
+        if(-not (Test-Path -LiteralPath $gameRoot -PathType Container) -or
+           -not (Test-Path -LiteralPath $csgoRoot -PathType Container) -or
+           -not (Test-Path -LiteralPath $binRoot -PathType Container)){
+            throw 'expected CS2 game, game\csgo, or game\bin folder is missing'
+        }
+        $cfg=Join-Path $csgoRoot 'cfg'
+        if(-not (Test-Path -LiteralPath $cfg -PathType Container)){
+            $cfg=Find-CS2ConfigInsideInstall -InstallRoot $installRoot
+        }
+        if(-not $cfg){throw 'CS2 config folder was not found inside the confirmed install'}
+        Write-Log ("Validated CS2 app 730 manifest "+$manifestPath+"; install="+$installRoot+"; cfg="+$cfg)
+        return [pscustomobject]@{LibraryRoot=$LibraryRoot;InstallRoot=$installRoot;ManifestPath=$manifestPath;ConfigPath=$cfg}
+    }catch{
+        Write-Log ("Rejected CS2 install metadata in "+$manifestPath+": "+$_.Exception.Message) 'WARN'
+        return $null
+    }
+}
+function Find-CS2ConfigFolder {
+    param([switch]$NoPrompt,[string[]]$LibraryRoots)
+    $roots = if($PSBoundParameters.ContainsKey('LibraryRoots')){,@($LibraryRoots)}else{,@(Get-SteamLibraryRoots)}
+    Write-Log "Searching $($roots.Count) Steam library location(s) for a validated CS2 app 730 install."
+    $installs=New-Object 'System.Collections.Generic.List[object]'
+    foreach ($root in $roots) {
+        $install=Get-CS2InstallFromManifest -LibraryRoot $root
+        if($install){$installs.Add($install)}
+    }
+    if($installs.Count -eq 1){return $installs[0].ConfigPath}
+    if($installs.Count -gt 1){
+        $paths=@($installs|ForEach-Object{$_.ConfigPath})
+        Write-Log ("Multiple validated CS2 installations found; refusing to choose automatically: "+($paths -join '; ')) 'WARN'
+    }
+
+    if ($NoPrompt) {
+        if($installs.Count -gt 1){Write-Log 'CFG install skipped because the CS2 target is ambiguous. Select the intended cfg folder during an interactive install.' 'WARN'}
+        else{Write-Log 'No validated CS2 app 730 installation was found; CFG install skipped. Launch CS2 once or select its cfg folder from the interactive installer.' 'WARN'}
+        return $null
+    }
+    Write-Log 'No unique validated CS2 install was found; asking the user to select the CS2 cfg folder.' 'WARN'
+    $pick = New-Object System.Windows.Forms.FolderBrowserDialog
+    $pick.Description = 'Select the existing CS2 folder ending in game\csgo\cfg'
+    $pick.ShowNewFolderButton = $false
+    if ($pick.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) { return $null }
+    $selected = $pick.SelectedPath.TrimEnd('\')
+    if (-not (Test-Path -LiteralPath $selected -PathType Container) -or
+        $selected -notmatch '(?i)\\game\\csgo\\cfg$') {
+        throw "Selected path is not an existing CS2 game\csgo\cfg folder: $selected"
+    }
+    $parent=Split-Path -Parent $selected
+    if((Split-Path -Leaf $parent) -ine 'csgo' -or
+       (Split-Path -Leaf (Split-Path -Parent $parent)) -ine 'game'){
+        throw "Selected path does not have the expected CS2 game\csgo\cfg structure: $selected"
+    }
+    $confirm=[System.Windows.Forms.MessageBox]::Show(
+        "Automatic detection could not select a unique verified install:`n`n$selected`n`nUse this exact folder for the CFG install?",
+        'Confirm CS2 config folder',
+        [System.Windows.Forms.MessageBoxButtons]::YesNo,
+        [System.Windows.Forms.MessageBoxIcon]::Warning)
+    if($confirm -ne [System.Windows.Forms.DialogResult]::Yes){return $null}
+    Write-Log ("User-selected and confirmed CS2 CFG folder: "+$selected) 'WARN'
+    return $selected
+}
+function Assert-ConfigUrl {
+    param([string]$Url)
+    $uri = $null
+    if (-not [Uri]::TryCreate($Url, [UriKind]::Absolute, [ref]$uri) -or
+        $uri.Scheme -ne 'https' -or $Url.Length -gt 2048 -or
+        (($uri.Host -ne 'raw.githubusercontent.com' -or
+          $uri.AbsolutePath -notmatch '^/[^/]+/[^/]+/[^/]+/(?:[^/]+/)*[A-Za-z0-9_-]+\.cfg$') -and
+         ($uri.Host -ne 'fabjon-hp.tail681ec9.ts.net' -or $uri.Port -ne 10000 -or
+          $uri.AbsolutePath -notmatch '^/v1/cfg/[a-z0-9_-]+\.cfg$'))) {
+        throw 'Config URL must be the CafeLauncher backend CFG endpoint or a direct HTTPS raw.githubusercontent.com CFG link.'
+    }
+}
+function Get-CafeCfgFileSha256 {
+    param([Parameter(Mandatory=$true)][string]$Path)
+    $file=$ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+    $stream=[IO.File]::OpenRead($file)
+    try{
+        $sha=[Security.Cryptography.SHA256]::Create()
+        try{return ([BitConverter]::ToString($sha.ComputeHash($stream))).Replace('-','')}
+        finally{$sha.Dispose()}
+    }finally{$stream.Dispose()}
+}
+function Confirm-LocalProfileCfgFallback {
+    param([Parameter(Mandatory=$true)][string]$CfgName,[Parameter(Mandatory=$true)][string]$Path,
+        [string]$Reason='Backend and GitHub mirror are unavailable.',[int]$Revision=0)
+    $hash=(Get-CafeCfgFileSha256 -Path $Path).ToLowerInvariant()
+    $revisionText=if($Revision -gt 0){[string]$Revision}else{'unknown'}
+    $message=($Reason+"`r`n`r`nUse this local CFG for this action? It may be older than the cloud copy.`r`n`r`n"+
+        'File: '+$Path+"`r`nLast verified revision: "+$revisionText+"`r`nSHA-256: "+$hash+"`r`n`r`n"+
+        'Choose Yes to continue, or No to cancel.')
+    $answer=[System.Windows.Forms.MessageBox]::Show($message,'Confirm local CFG','YesNo','Warning','Button2')
+    if($answer -ne [System.Windows.Forms.DialogResult]::Yes){return $false}
+    Write-Log ($CfgName+' local CFG fallback explicitly confirmed; path='+$Path+'; revision='+$revisionText+'; sha256='+$hash) 'WARN'
+    return $true
+}
+function Get-ProfileCfgSource {
+	param([Parameter(Mandatory=$true)][string]$CfgName,[string]$DownloadUrl='',[switch]$CloudPreferred,$CloudSnapshot,[switch]$UseSnapshotOnly)
+	if($CfgName -notmatch '^[a-z0-9_-]+\.cfg$'){throw 'Invalid profile CFG filename.'}
+	$launcherDir = Split-Path -Parent $env:CAFE_SCRIPT
+	if($CloudPreferred){
+		$profileName=($script:GamingProfiles.Keys|Where-Object{[string]$script:GamingProfiles[$_].ConfigFile -ceq $CfgName}|Select-Object -First 1)
+		if(-not $profileName){throw ('No profile owns CFG '+$CfgName+'.')}
+		$cached=Join-Path $env:LOCALAPPDATA ('CafeLauncher\cfg-cache\'+$CfgName)
+		$snapshot=$CloudSnapshot
+		$cloudError=''
+		if(-not $snapshot -and -not $UseSnapshotOnly){
+			try{$snapshot=Get-CafeCloudSnapshot -ProfileName ([string]$profileName)}
+			catch{$cloudError=$_.Exception.Message}
+		}
+		if(-not $snapshot -and $UseSnapshotOnly){$cloudError='No verified profile snapshot is available for this action.'}
+		if($snapshot){
+			if([int]$snapshot.Revision -lt 1 -or [string]$snapshot.Profile.ProfileName -cne [string]$profileName){
+				throw 'The supplied cloud snapshot does not match the selected profile.'
+			}
+			[void](Get-CafeCS2CfgSensitivity -Content ([string]$snapshot.Cfg))
+			try{
+				$cacheDir=Split-Path -Parent $cached
+				if(-not(Test-Path -LiteralPath $cacheDir)){[void](New-Item -ItemType Directory -Path $cacheDir -Force -ErrorAction Stop)}
+				$temporary=Join-Path $cacheDir ($CfgName+'.'+[Guid]::NewGuid().ToString('N')+'.tmp')
+				try{
+					[IO.File]::WriteAllText($temporary,[string]$snapshot.Cfg,(New-Object Text.UTF8Encoding($false)))
+					Move-Item -LiteralPath $temporary -Destination $cached -Force -ErrorAction Stop
+				}finally{if(Test-Path -LiteralPath $temporary){Remove-Item -LiteralPath $temporary -Force -ErrorAction SilentlyContinue}}
+				Write-Log ($CfgName+' loaded from '+$snapshot.Source+' for installation.')
+				return [pscustomobject]@{Type='File';Value=$cached;RememberUrl=$false}
+			}catch{
+				Write-Log ('Could not cache verified '+$CfgName+'; installing from the same in-memory snapshot: '+$_.Exception.Message) 'WARN'
+				return [pscustomobject]@{Type='Content';Value=[string]$snapshot.Cfg;RememberUrl=$false}
+			}
+		}
+		Write-Log ('Backend and GitHub mirror CFG read failed: '+$cloudError) 'WARN'
+		$fallbackPath=$null
+		if(Test-Path -LiteralPath $cached -PathType Leaf){$fallbackPath=$cached}
+		if(-not $fallbackPath -and $launcherDir){$localCfg=Join-Path $launcherDir $CfgName;if(Test-Path -LiteralPath $localCfg -PathType Leaf){$fallbackPath=$localCfg}}
+		if($fallbackPath){
+			if(-not (Confirm-LocalProfileCfgFallback -CfgName $CfgName -Path $fallbackPath -Reason ('Latest cloud CFG could not be verified. '+$cloudError))){
+				throw ('Local '+$CfgName+' fallback was declined.')
+			}
+			return [pscustomobject]@{Type='File';Value=$fallbackPath;RememberUrl=$false}
+		}
+		throw ('No verified cloud or local '+$CfgName+' is available. '+$cloudError)
+	}
+	if ($CloudPreferred -and -not [string]::IsNullOrWhiteSpace($DownloadUrl)) {
+		Assert-ConfigUrl $DownloadUrl
+		return [pscustomobject]@{ Type='Url'; Value=$DownloadUrl; RememberUrl=$false }
+	}
+	if($launcherDir){
+		$localCfg=Join-Path $launcherDir $CfgName
+		if(Test-Path -LiteralPath $localCfg -PathType Leaf){
+			Write-Log "Found $CfgName next to launcher: $localCfg"
+			return [pscustomobject]@{Type='File';Value=$localCfg;RememberUrl=$false}
+		}
+	}
+	if(-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)){
+		$cached=Join-Path $env:LOCALAPPDATA ("CafeLauncher\cfg-cache\$CfgName")
+		if(Test-Path -LiteralPath $cached -PathType Leaf){
+			Write-Log "Using previously cached $CfgName." 'WARN'
+			return [pscustomobject]@{Type='File';Value=$cached;RememberUrl=$false}
+		}
+	}
+	if(-not [string]::IsNullOrWhiteSpace($DownloadUrl)){
+		Assert-ConfigUrl $DownloadUrl
+		return [pscustomobject]@{Type='Url';Value=$DownloadUrl;RememberUrl=$false}
+	}
+	Write-Log "No source available for $CfgName. Use its profile URL or a local CFG fallback." 'WARN'
+	return $null
+}
+function Get-FriendConfigFallback {
+    param([string]$CfgName, [string]$CfgDirectory)
+    $launcherDir = Split-Path -Parent $env:CAFE_SCRIPT
+    $cache = Join-Path $env:LOCALAPPDATA ("CafeLauncher\cfg-cache\$CfgName")
+    $candidates=New-Object 'System.Collections.Generic.List[string]'
+    $candidates.Add($cache)
+    if($launcherDir){$candidates.Add((Join-Path $launcherDir $CfgName))}
+    if($CfgDirectory){$candidates.Add((Join-Path $CfgDirectory $CfgName))}
+    foreach ($candidate in $candidates) {
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+    }
+    return $null
+}
+function Install-ProfileCfg {
+	param(
+		[switch]$Silent,
+		[Parameter(Mandatory=$true)][string]$CfgName,
+		[string]$DownloadUrl = '',
+		[switch]$CloudPreferred,
+		$CloudSnapshot,
+		[switch]$UseSnapshotOnly,
+		[string]$CfgDirectory=''
+	)
+	if ($CfgName -notmatch '^[A-Za-z0-9_-]+\.cfg$') {
+		Write-Log "Unsafe config filename rejected: $CfgName" 'ERROR'
+		return
+	}
+	$downloaded = $null
+	$staged = $null
+	$cloudDownloaded = $false
+	try {
+		Write-Log "CS2 config installation started: $CfgName."
+		$source = Get-ProfileCfgSource -CfgName $CfgName -DownloadUrl $DownloadUrl -CloudPreferred:$CloudPreferred -CloudSnapshot $CloudSnapshot -UseSnapshotOnly:$UseSnapshotOnly
+		if (-not $source) {
+			Write-Log "CS2 $CfgName installation cancelled; no file or URL selected." 'WARN'
+			return $false
+		}
+
+		if($CfgDirectory){
+			$cfgDirectory=[IO.Path]::GetFullPath($CfgDirectory)
+			if(-not (Test-Path -LiteralPath $cfgDirectory -PathType Container) -or
+			   $cfgDirectory -notmatch '(?i)\\game\\csgo\\cfg$'){
+				throw 'The pinned CS2 config directory is invalid.'
+			}
+			$currentCfgDirectory=Find-CS2ConfigFolder -NoPrompt:$Silent
+			if(-not $currentCfgDirectory -or -not [string]::Equals([IO.Path]::GetFullPath($currentCfgDirectory),$cfgDirectory,[StringComparison]::OrdinalIgnoreCase)){
+				throw 'The active CS2 config target changed before the profile CFG could be installed.'
+			}
+		}else{
+			$cfgDirectory = Find-CS2ConfigFolder -NoPrompt:$Silent
+		}
+		if (-not $cfgDirectory) {
+			Write-Log "CS2 $CfgName installation cancelled; no CS2 config folder selected." 'WARN'
+			return $false
+		}
+
+		if ($source.Type -eq 'Content') {
+			$downloaded = Join-Path $env:TEMP ("CafeLauncher-{0}-{1}.cfg" -f [IO.Path]::GetFileNameWithoutExtension($CfgName), [Guid]::NewGuid().ToString('N'))
+			[IO.File]::WriteAllText($downloaded,[string]$source.Value,(New-Object Text.UTF8Encoding($false)))
+			$sourcePath = $downloaded
+			$cloudDownloaded = $true
+		} elseif ($source.Type -eq 'Url') {
+			$downloaded = Join-Path $env:TEMP ("CafeLauncher-{0}-{1}.cfg" -f [IO.Path]::GetFileNameWithoutExtension($CfgName), [Guid]::NewGuid().ToString('N'))
+			Write-Log "Downloading $CfgName from $($source.Value)"
+			[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+			try {
+				$downloadUri=Add-CafeCacheBust -Uri $source.Value
+				Invoke-CafeTimedRequest -Name 'Profile CFG download' -Uri $downloadUri -Request {
+					Invoke-WebRequest -Uri $downloadUri -OutFile $downloaded -Headers @{'Cache-Control'='no-cache'} -UseBasicParsing -TimeoutSec 15 -MaximumRedirection 5 -ErrorAction Stop
+				} | Out-Null
+				$sourcePath = $downloaded
+				$cloudDownloaded = [bool]$CloudPreferred
+			} catch {
+				if (-not $CloudPreferred) { throw }
+				Write-Log "Could not download latest ${CfgName}: $($_.Exception.Message)" 'WARN'
+				$sourcePath = Get-FriendConfigFallback -CfgName $CfgName -CfgDirectory $cfgDirectory
+				if (-not $sourcePath) {
+					throw "GitHub download unavailable and no cached/local $CfgName exists. Skipping this config; other profile steps can continue."
+				}
+				Write-Log "Using offline fallback for ${CfgName}: $sourcePath" 'WARN'
+				$source = [pscustomobject]@{ Type='File'; Value=$sourcePath; RememberUrl=$false }
+			}
+		} else {
+			$sourcePath = $source.Value
+		}
+
+		$fileInfo = Get-Item -LiteralPath $sourcePath -ErrorAction Stop
+		if ($fileInfo.Length -lt 1 -or $fileInfo.Length -gt 2097152) {
+			throw "$CfgName is empty or larger than 2 MB. Installation stopped."
+		}
+		$buffer = [IO.File]::ReadAllBytes($sourcePath)
+		$firstBytes = [Text.Encoding]::UTF8.GetString($buffer, 0, [Math]::Min($buffer.Length, 300)).TrimStart([char[]]@([char]0xFEFF, [char]32, [char]13, [char]10, [char]9))
+		if ($firstBytes -match '(?i)^(<!doctype\s+html|<html\b|\{\s*"(?:message|error)"\s*:)') {
+			throw 'The download appears to be a webpage/API error rather than a .cfg file. Use a direct raw-file download URL.'
+		}
+		if ([Array]::IndexOf($buffer, [byte]0) -ge 0) {
+			throw 'The source contains NUL bytes and does not appear to be a plain-text CFG.'
+		}
+
+		$cfgSensitivity=Get-CafeCS2CfgSensitivity -Content ([IO.File]::ReadAllText($sourcePath))
+		Write-Log "$CfgName sensitivity verified: $cfgSensitivity."
+
+		$dest = Join-Path $cfgDirectory $CfgName
+		$expected = (Get-CafeCfgFileSha256 -Path $sourcePath)
+		$previousHash = if (Test-Path -LiteralPath $dest -PathType Leaf) {
+			(Get-CafeCfgFileSha256 -Path $dest)
+		} else { $null }
+		if ($previousHash -eq $expected) {
+			Write-Log "$CfgName already matches the latest source (no replacement/backup needed)."
+		} else {
+			$staged = Join-Path $cfgDirectory ("{0}.cafe-{1}.tmp" -f $CfgName, [Guid]::NewGuid().ToString('N'))
+			Copy-Item -LiteralPath $sourcePath -Destination $staged -ErrorAction Stop
+			if ($previousHash) {
+				$stamp = Get-Date -Format 'yyyyMMdd-HHmmss-fff'
+				$backup = Join-Path $cfgDirectory ("{0}.backup-{1}" -f $CfgName, $stamp)
+				Copy-Item -LiteralPath $dest -Destination $backup -ErrorAction Stop
+				Write-Log "Backed up previous $CfgName to $backup"
+			}
+			Copy-Item -LiteralPath $staged -Destination $dest -Force -ErrorAction Stop
+		}
+		$actual = (Get-CafeCfgFileSha256 -Path $dest)
+		if ($expected -ne $actual) { throw 'SHA-256 verification failed: installed file does not match the source.' }
+
+		if ($cloudDownloaded -and $downloaded -and (Test-Path -LiteralPath $downloaded -PathType Leaf)) {
+			try {
+				$cacheDir = Join-Path $env:LOCALAPPDATA 'CafeLauncher\cfg-cache'
+				if (-not (Test-Path -LiteralPath $cacheDir)) { New-Item -ItemType Directory -Path $cacheDir -Force -ErrorAction Stop | Out-Null }
+				Copy-Item -LiteralPath $downloaded -Destination (Join-Path $cacheDir $CfgName) -Force -ErrorAction Stop
+				Write-Log "Verified cloud $CfgName cached for offline use."
+			} catch {
+				Write-Log "Could not update offline CFG cache: $($_.Exception.Message)" 'WARN'
+			}
+		}
+
+		if ($source.Type -eq 'Url' -and $source.RememberUrl) {
+			try {
+				$savedFile = Join-Path $env:LOCALAPPDATA ('CafeLauncher\{0}_cfg_url.txt' -f [IO.Path]::GetFileNameWithoutExtension($CfgName))
+				$savedDir = Split-Path -Parent $savedFile
+				if (-not (Test-Path -LiteralPath $savedDir)) { New-Item -ItemType Directory -Path $savedDir -Force -ErrorAction Stop | Out-Null }
+				Set-Content -LiteralPath $savedFile -Value $source.Value -Encoding UTF8 -ErrorAction Stop
+				Write-Log "Saved config download URL for later use on this PC: $savedFile"
+			} catch {
+				Write-Log "Installed $CfgName, but could not save the download URL: $($_.Exception.Message)" 'WARN'
+			}
+		}
+
+		Write-Log "CS2 $CfgName installed and SHA-256 verified: $dest"
+		if (-not $Silent) {
+			[System.Windows.Forms.MessageBox]::Show(
+				"$CfgName installed successfully!`n`n$dest`n`nTo load it in CS2: exec $([IO.Path]::GetFileNameWithoutExtension($CfgName))",
+				'Cafe Launcher',
+				[System.Windows.Forms.MessageBoxButtons]::OK,
+				[System.Windows.Forms.MessageBoxIcon]::Information
+			) | Out-Null
+		}
+		return $true
+	} catch {
+		Write-Log "CS2 $CfgName installation failed: $($_.Exception.Message)" 'ERROR'
+		if (-not $Silent) {
+			[System.Windows.Forms.MessageBox]::Show(
+				"Could not install ${CfgName}:`n$($_.Exception.Message)",
+				'Cafe Launcher',
+				[System.Windows.Forms.MessageBoxButtons]::OK,
+				[System.Windows.Forms.MessageBoxIcon]::Error
+			) | Out-Null
+		}
+		return $false
+	} finally {
+		foreach ($temporary in @($downloaded, $staged)) {
+			if ($temporary -and (Test-Path -LiteralPath $temporary -PathType Leaf)) {
+				try { Remove-Item -LiteralPath $temporary -Force -ErrorAction Stop } catch {}
+			}
+		}
+	}
+}
+
+# BEGIN SHARED STEAM PRIMARY LOOKUP (keep identical in cafe.bat and HomeRemote.ps1)
+function Test-CafeSteamFastPath([string]$Path) {
+    # Only probe normal fixed-drive Steam executables in the long-running
+    # runspace. Leave unusual installs to the existing timeout-bounded worker.
+    if($Path -notmatch '^[A-Za-z]:[\\/].+[\\/]steam\.exe\z'){return $false}
+    try{
+        $full=[IO.Path]::GetFullPath($Path)
+        if(([IO.DriveInfo]::new([IO.Path]::GetPathRoot($full))).DriveType -ne [IO.DriveType]::Fixed){return $false}
+        # Check ancestors from the root before touching the target; a junction
+        # can lead to a slow or unavailable volume despite a fixed drive letter.
+        $root=[IO.Path]::GetPathRoot($full)
+        $parent=$root
+        $parts=@($full.Substring($root.Length).Split([char]92))
+        for($i=0;$i -lt $parts.Count-1;$i++){
+            $parent=[IO.Path]::Combine($parent,$parts[$i])
+            $item=Get-Item -LiteralPath $parent -Force -ErrorAction Stop
+            if(-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){return $false}
+        }
+        $file=Get-Item -LiteralPath $full -Force -ErrorAction Stop
+        if($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)){return $false}
+        return $true
+    }catch{return $false}
+}
+
+function Get-CafeSteamPrimaryCandidates {
+    param([switch]$LocalOnly)
+    $candidates=New-Object 'System.Collections.Generic.List[string]'
+    # Prefer the client whose ActiveProcess registry value supplied the user ID.
+    # This avoids pairing an active account with another stale Steam install.
+    try{
+        foreach($process in @(Get-Process -Name 'steam' -ErrorAction Stop)){
+            if($LocalOnly){
+                if(Test-CafeSteamFastPath $process.Path){return $process.Path}
+            }elseif($process.Path -and (Test-Path -LiteralPath $process.Path -PathType Leaf)){$candidates.Add($process.Path)}
+        }
+    }catch{}
+    foreach($key in @('HKCU:\Software\Valve\Steam','HKLM:\SOFTWARE\WOW6432Node\Valve\Steam','HKLM:\SOFTWARE\Valve\Steam')){
+        try{
+            $props=Get-ItemProperty -LiteralPath $key -ErrorAction Stop
+            foreach($name in @('SteamExe','SteamPath','InstallPath')){
+                $value=[string]$props.$name
+                if([string]::IsNullOrWhiteSpace($value)){continue}
+                if($name -eq 'SteamExe'){$candidate=$value}
+                elseif($LocalOnly){$candidate=[IO.Path]::Combine($value,'steam.exe')}
+                else{$candidate=Join-Path $value 'steam.exe'}
+                if($LocalOnly){
+                    if(Test-CafeSteamFastPath $candidate){return $candidate}
+                }elseif(Test-Path -LiteralPath $candidate -PathType Leaf){$candidates.Add($candidate)}
+            }
+        }catch{}
+    }
+    foreach($candidate in @(
+        "${env:ProgramFiles(x86)}\Steam\steam.exe",
+        "$env:ProgramFiles\Steam\steam.exe",
+        "$env:LOCALAPPDATA\Steam\steam.exe"
+    )){
+        if($LocalOnly){
+            if(Test-CafeSteamFastPath $candidate){return $candidate}
+        }elseif($candidate){$candidates.Add($candidate)}
+    }
+    return $candidates.ToArray()
+}
+
+# END SHARED STEAM PRIMARY LOOKUP
+
+function Get-SteamExecutable {
+    param([string[]]$LibraryRoots)
+    $candidates=New-Object 'System.Collections.Generic.List[string]'
+    foreach($candidate in @(Get-CafeSteamPrimaryCandidates)){$candidates.Add($candidate)}
+    if(-not $PSBoundParameters.ContainsKey('LibraryRoots')){$LibraryRoots=@(Get-SteamLibraryRoots)}
+    foreach ($root in $LibraryRoots) { $candidates.Add((Join-Path $root 'steam.exe')) }
+    return Find-App -Paths $candidates.ToArray()
+}
+function Start-DetectedSteam {
+    $steamExe = Get-SteamExecutable
+    if ($steamExe) {
+        try { Start-Process -FilePath $steamExe -ErrorAction Stop; Write-Log "Steam launched from $steamExe" }
+        catch { Write-Log "Steam failed to launch: $($_.Exception.Message)" 'ERROR' }
+    } else { Write-Log 'Steam executable not found.' 'WARN' }
+}
+function Set-CafeStartupStatus {
+    param([Parameter(Mandatory=$true)][string]$Message)
+    $script:StartupStatusMessage=$Message
+    if($script:StartupOverlayLabel -and -not $script:StartupOverlayLabel.IsDisposed){
+        $script:StartupOverlayLabel.Text=$Message
+        if($script:StartupInventoryRunning){[System.Windows.Forms.Application]::DoEvents()}
+    }
+}
+function Get-PCDiagnostics {
+    param([switch]$AsObject)
+    if($AsObject){
+        $roots=@(Get-SteamLibraryRoots)
+        $steam=Get-SteamExecutable -LibraryRoots $roots
+        $cs2=$null
+        try{$cs2=Find-CS2ConfigFolder -NoPrompt -LibraryRoots $roots}catch{}
+        $cs2InstallPath=$null
+        if($cs2){
+            $cs2InstallPath=Split-Path -Parent (Split-Path -Parent (Split-Path -Parent ([string]$cs2)))
+        }
+        $activeSteamSession=$false
+        try{
+            $activeProcess=Get-ItemProperty -LiteralPath 'HKCU:\Software\Valve\Steam\ActiveProcess' -ErrorAction Stop
+            $activeUser=0L
+            if($null -ne $activeProcess.ActiveUser -and [long]::TryParse([string]$activeProcess.ActiveUser,[ref]$activeUser)){
+                if($activeUser -lt 0){$activeUser=$activeUser -band 4294967295L}
+                $activeSteamSession=($activeUser -gt 0)
+            }
+        }catch{}
+        return [pscustomobject]@{
+            SchemaVersion=1
+            CheckedUtc=[DateTime]::UtcNow.ToString('o',[Globalization.CultureInfo]::InvariantCulture)
+            Steam=[pscustomobject]@{
+                Status=$(if($steam){'DETECTED'}else{'NOT_DETECTED'})
+                Executable=$(if($steam){[string]$steam}else{$null})
+                Libraries=@($roots | ForEach-Object {[string]$_})
+                ActiveSessionPresent=[bool]$activeSteamSession
+            }
+            CS2=[pscustomobject]@{
+                Status=$(if($cs2){'DETECTED'}else{'NOT_UNIQUELY_DETECTED'})
+                InstallPath=$(if($cs2){[string]$cs2InstallPath}else{$null})
+                ConfigPath=$(if($cs2){[string]$cs2}else{$null})
+            }
+        }
+    }
+    $lines = New-Object 'System.Collections.Generic.List[string]'
+    Set-CafeStartupStatus 'Checking NVIDIA and display...'
+    try{$scan=Get-NvidiaCompatibilityScan;foreach($line in $scan.Report){$lines.Add('NVIDIA: '+$line)}}
+    catch{$lines.Add('NVIDIA compatibility scan unavailable: '+$_.Exception.Message)}
+    $lines.Add("Machine: $env:COMPUTERNAME")
+    Set-CafeStartupStatus 'Reading graphics hardware...'
+    try {
+        $gpus = @(Get-CimInstance -ClassName Win32_VideoController -ErrorAction Stop |
+            Where-Object { $_.Name } | Select-Object -ExpandProperty Name)
+        $lines.Add('Graphics: ' + ($(if ($gpus.Count) { $gpus -join '; ' } else { 'Unavailable' })))
+    } catch { $lines.Add('Graphics: Could not query GPU details') }
+    Set-CafeStartupStatus 'Checking monitor modes...'
+    try {
+        if ('FabDisplayNative' -as [type]) {
+            $lines.Add([FabDisplayNative]::GetDisplayModesReport())
+        } else { $lines.Add('Display modes: driver helper unavailable') }
+        foreach ($screen in [System.Windows.Forms.Screen]::AllScreens) {
+            $lines.Add("Monitor $($screen.DeviceName): $($screen.Bounds.Width)x$($screen.Bounds.Height), primary=$($screen.Primary)")
+        }
+    } catch { $lines.Add('Display inventory could not be read') }
+    Set-CafeStartupStatus 'Reading mouse settings...'
+    try {
+        $ptr = [Runtime.InteropServices.Marshal]::AllocHGlobal(4)
+        try {
+            $ok = [FabMouseNative]::SystemParametersInfo(0x0070,0,$ptr,0)
+            if ($ok) { $lines.Add('Active Windows pointer speed: ' + [Runtime.InteropServices.Marshal]::ReadInt32($ptr)) }
+            else { $lines.Add('Pointer speed API read failed') }
+        } finally { [Runtime.InteropServices.Marshal]::FreeHGlobal($ptr) }
+        $m = Get-ItemProperty -Path 'HKCU:\Control Panel\Mouse' -ErrorAction Stop
+        $lines.Add("Mouse registry: speed=$($m.MouseSensitivity), acceleration=$($m.MouseSpeed), thresholds=$($m.MouseThreshold1)/$($m.MouseThreshold2)")
+    } catch { $lines.Add('Mouse settings could not be read') }
+    Set-CafeStartupStatus 'Finding Steam and CS2...'
+    $roots = @(Get-SteamLibraryRoots)
+    $steam = Get-SteamExecutable -LibraryRoots $roots
+    $lines.Add('Steam: ' + $(if ($steam) { $steam } else { 'not detected' }))
+    $lines.Add('Steam libraries: ' + $(if ($roots.Count) { $roots -join '; ' } else { 'not detected' }))
+    $cs2 = Find-CS2ConfigFolder -NoPrompt -LibraryRoots $roots
+    $lines.Add('CS2 config: ' + $(if ($cs2) { $cs2 } else { 'not detected' }))
+    Set-CafeStartupStatus 'Checking installed apps...'
+    $faceit = Find-App -Paths @("$env:ProgramFiles\FACEIT AC\faceitclient.exe", "${env:ProgramFiles(x86)}\FACEIT AC\faceitclient.exe")
+    $lines.Add('FACEIT AC: ' + $(if ($faceit) { $faceit } else { 'not detected' }))
+    $ghub = Find-App -Paths @("$env:ProgramFiles\LGHUB\lghub.exe", "$env:ProgramFiles\LGHUB\lghub_system_tray.exe")
+    $lines.Add('Logitech G HUB: ' + $(if ($ghub) { $ghub } else { 'not detected' }))
+    $chrome = Get-ChromePath
+    $lines.Add('Chrome: ' + $(if ($chrome) { $chrome } else { 'not detected' }))
+    try {
+        $nvPanel = Find-App -Paths @("$env:ProgramFiles\NVIDIA Corporation\Control Panel Client\nvcplui.exe", "${env:ProgramFiles(x86)}\NVIDIA Corporation\Control Panel Client\nvcplui.exe")
+        if (-not $nvPanel) {
+            $storeApp = Get-StartApps -ErrorAction Stop | Where-Object { $_.Name -match '^NVIDIA Control Panel$' } | Select-Object -First 1
+            if ($storeApp) { $nvPanel='Installed Store app' }
+        }
+        $lines.Add('NVIDIA Control Panel: ' + $(if ($nvPanel) { $nvPanel } else { 'not detected' }))
+    } catch { $lines.Add('NVIDIA Control Panel: not detected') }
+    return ($lines -join [Environment]::NewLine)
+}
+function Test-CafeHomeManagedSafeItem([string]$Path,[switch]$Directory) {
+    try{
+        for($cursor=$Path;$cursor;$cursor=[IO.Path]::GetDirectoryName($cursor)){
+            $attributes=[IO.File]::GetAttributes($cursor)
+            if(($attributes -band [IO.FileAttributes]::ReparsePoint) -or
+               [bool]($attributes -band [IO.FileAttributes]::Directory) -ne ($Directory.IsPresent -or $cursor -ine $Path)){
+                return $false
+            }
+        }
+        return $true
+    }catch{return $false}
+}
+function Read-CafeHomeManagedRecord([string]$Path) {
+    if(-not (Test-CafeHomeManagedSafeItem $Path)){return}
+    $stream=$null
+    try{
+        $stream=[IO.FileStream]::new($Path,[IO.FileMode]::Open,[IO.FileAccess]::Read,([IO.FileShare]::Read -bor [IO.FileShare]::Delete))
+        if($stream.Length -lt 1 -or $stream.Length -gt 4096){return}
+        $bytes=[byte[]]::new([int]$stream.Length)
+        for($offset=0;$offset -lt $bytes.Length;$offset+=$count){
+            $count=$stream.Read($bytes,$offset,$bytes.Length-$offset)
+            if($count -le 0){return}
+        }
+        if($stream.ReadByte() -ne -1){return}
+        $json=[Text.UTF8Encoding]::new($false,$true).GetString($bytes)
+        if(-not $json.TrimStart().StartsWith('{')){return}
+        return ConvertFrom-Json -InputObject $json
+    }catch{return}
+    finally{if($stream){$stream.Dispose()}}
+}
+function Get-CafeHomeManagedFileDigest([string]$Path,[switch]$CanonicalBootstrap) {
+    if(-not (Test-CafeHomeManagedSafeItem $Path)){return}
+    $stream=$null
+    $hasher=[Security.Cryptography.SHA256]::Create()
+    try{
+        $stream=[IO.FileStream]::new($Path,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+        if($stream.Length -lt 1 -or $stream.Length -gt 2MB){return}
+        if($CanonicalBootstrap){
+            $reader=[IO.StreamReader]::new($stream,[Text.UTF8Encoding]::new($false,$true),$false,4096,$true)
+            try{$text=$reader.ReadToEnd()}finally{$reader.Dispose()}
+            if($text.Length -gt 2MB -or $text[0] -eq [char]0xfeff -or $text -match '\r(?!\n)'){return}
+            $normalized=$text.Replace(([string][char]13+[string][char]10),[string][char]10)
+            $digest=$hasher.ComputeHash([Text.UTF8Encoding]::new($false).GetBytes($normalized))
+        }else{$digest=$hasher.ComputeHash($stream)}
+        return [BitConverter]::ToString($digest).Replace('-','').ToLowerInvariant()
+    }catch{return}
+    finally{if($stream){$stream.Dispose()};$hasher.Dispose()}
+}
+function Get-CafeHomeManagedBootstrap([string]$Root) {
+    # BEGIN SHARED MANAGED BOOTSTRAP PINS (also in cafe.bat)
+    $pins=[ordered]@{
+        'CafeManagedCore.psm1'='1b352d39ce899cd57285f90b6b9e5846a2aba78ab6ef17e81a8d5ab58c8e3b7d'
+        'CafeManagedMigration.psm1'='0481ff1799a1e45544cc37bf1f7bc7cea68f95ffe92b18231bcdb5583cd3c97c'
+    }
+    # END SHARED MANAGED BOOTSTRAP PINS
+    $directory=Join-Path $Root 'bootstrap'
+    if(-not (Test-CafeHomeManagedSafeItem $directory -Directory)){return}
+    $modules=@()
+    foreach($name in $pins.Keys){
+        $path=Join-Path $directory $name
+        if((Get-CafeHomeManagedFileDigest $path -CanonicalBootstrap) -cne $pins[$name]){return}
+        $modules+=@($path)
+    }
+    return ,$modules
+}
+
+
+function Test-CafeHomeManagedWorkerLease([string]$Root,[ValidateSet('activity.lock','github-home-handoff.lock')][string]$Name='activity.lock') {
+    $path=Join-Path $Root $Name
+    if(-not (Test-CafeHomeManagedSafeItem $path)){return $false}
+    $probe=$null
+    try{
+        $probe=[IO.FileStream]::new($path,[IO.FileMode]::Open,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+        return $false
+    }catch{
+        for($cause=$_.Exception;$cause;$cause=$cause.InnerException){
+            if($cause -is [IO.IOException] -and ($cause.HResult -band 65535) -eq 32){return $true}
+        }
+        return $false
+    }finally{if($probe){$probe.Dispose()}}
+}
+function Test-CafeHomeGitHubWorkerBinding {
+    try{
+        $version=$env:CAFE_HOME_MANAGED_VERSION
+        $owner=0
+        $started=[long]0
+        if($env:CAFE_HOME_GITHUB_WORKER -cne '1' -or
+           $version -cnotmatch '\A\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8}\z' -or
+           $env:CAFE_HOME_MANAGED_LAUNCHER_SHA -cnotmatch '\A[a-f0-9]{64}\z' -or
+           $env:CAFE_HOME_MANAGED_AGENT_PID -cnotmatch '\A[1-9]\d{0,9}\z' -or
+           -not [int]::TryParse($env:CAFE_HOME_MANAGED_AGENT_PID,[ref]$owner) -or
+           -not [long]::TryParse($env:CAFE_HOME_GITHUB_STARTED,[ref]$started) -or $started -le 0){return $false}
+        $local=[Environment]::GetFolderPath('LocalApplicationData')
+        if(-not $local -or $local -ine $env:LOCALAPPDATA){return $false}
+        $root=Join-Path $local 'CafeLauncher'
+        $managed=Join-Path $root 'Managed'
+        $bat=Join-Path $root ('GitHubRuntimeIntake\Home\cafe-home-runtime-'+$version+'\cafe.bat')
+        if($env:CAFE_SCRIPT -ine $bat -or
+           -not (Test-CafeHomeManagedSafeItem (Join-Path $root 'HomeRemote\Device.json')) -or
+           (Test-Path -LiteralPath (Join-Path $root 'HomeRemote\UnpairPending')) -or
+           -not (Test-CafeHomeManagedWorkerLease $managed) -or
+           -not (Test-CafeHomeManagedWorkerLease $managed 'github-home-handoff.lock') -or
+           (Get-CafeHomeManagedFileDigest $bat) -cne $env:CAFE_HOME_MANAGED_LAUNCHER_SHA){return $false}
+        $row=Get-CimInstance -ClassName Win32_Process -Filter ('ProcessId='+$PID) -OperationTimeoutSec 2 -ErrorAction Stop
+        if(-not $row -or $row.ParentProcessId -ne $owner){return $false}
+        $parent=[Diagnostics.Process]::GetProcessById($owner)
+        $self=[Diagnostics.Process]::GetCurrentProcess()
+        try{
+            return (-not $parent.HasExited -and $parent.ProcessName -ieq 'powershell' -and $self.SessionId -ne 0 -and
+                    $parent.SessionId -eq $self.SessionId -and
+                    [Math]::Abs($parent.StartTime.ToUniversalTime().Ticks-$started) -le [TimeSpan]::TicksPerMillisecond)
+        }finally{$parent.Dispose();$self.Dispose()}
+    }catch{return $false}
+}
+function Test-CafeHomeManagedWorkerBinding {
+    if($env:CAFE_HOME_GITHUB_WORKER){return (Test-CafeHomeGitHubWorkerBinding)}
+    try{
+        $version=$env:CAFE_HOME_MANAGED_VERSION
+        $nonce=$env:CAFE_HOME_MANAGED_NONCE
+        $owner=0
+        if($version -cnotmatch '\A[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,8}\z' -or
+           $nonce -cnotmatch '\A[a-f0-9]{64}\z' -or
+           $env:CAFE_HOME_MANAGED_AGENT_PID -cnotmatch '\A[1-9][0-9]{0,9}\z' -or
+           -not [int]::TryParse($env:CAFE_HOME_MANAGED_AGENT_PID,[ref]$owner)){return $false}
+        $managedRoot=[IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA 'CafeLauncher\Managed'))
+        $selectedDir=Join-Path (Join-Path $managedRoot 'versions') $version
+        $selectedBat=Join-Path $selectedDir 'cafe.bat'
+        if($env:CAFE_SCRIPT -ine $selectedBat -or -not (Test-CafeHomeManagedWorkerLease $managedRoot)){return $false}
+        $launch=Read-CafeHomeManagedRecord (Join-Path (Join-Path $managedRoot 'runtime') 'agent-launch.json')
+        if(-not $launch -or $launch.schema -ne 1 -or $launch.nonce -cne $nonce -or $launch.buildVersion -cne $version -or
+           $launch.pid -ne $owner -or ($launch.processStartedUtcTicks -isnot [long] -and $launch.processStartedUtcTicks -isnot [int]) -or
+           $launch.agentSha256 -cnotmatch '\A[a-f0-9]{64}\z'){return $false}
+        $parent=[Diagnostics.Process]::GetProcessById($owner)
+        $self=[Diagnostics.Process]::GetCurrentProcess()
+        try{
+            if($parent.HasExited -or $parent.ProcessName -ine 'powershell' -or $self.SessionId -eq 0 -or
+               $parent.SessionId -ne $self.SessionId -or $parent.StartTime.ToUniversalTime().Ticks -ne $launch.processStartedUtcTicks){
+                return $false
+            }
+        }finally{$parent.Dispose();$self.Dispose()}
+        $row=Get-CimInstance -ClassName Win32_Process -Filter ('ProcessId='+$PID) -OperationTimeoutSec 2 -ErrorAction Stop
+        if(-not $row -or $row.ParentProcessId -ne $owner){return $false}
+        $modules=Get-CafeHomeManagedBootstrap $managedRoot
+        if(-not $modules -or $modules.Count -ne 2){return $false}
+        foreach($module in $modules){Import-Module $module -Scope Local -DisableNameChecking -ErrorAction Stop}
+        if(-not (Test-CafeManagedMigrationEnabled -Root $managedRoot)){return $false}
+        $selected=Get-CafeManagedCurrent -Root $managedRoot
+        return [bool]($selected.Status -ceq 'Active' -and $selected.Confirmed -and $selected.Version -ceq $version -and
+            $selected.LauncherPath -ieq $selectedBat -and (Get-CafeHomeManagedFileDigest $selected.AgentPath) -ceq $launch.agentSha256)
+    }catch{return $false}
+}
+
+if($env:CAFE_HOME_ACTION){
+    if($env:CAFE_WEB_ACTION -or $env:CAFE_HOME_PLAY_V2_ACTION){exit 24}
+    try{
+        $deviceFile=Join-Path $env:LOCALAPPDATA 'CafeLauncher\DeviceSettings.json'
+        $remoteFile=Join-Path $env:LOCALAPPDATA 'CafeLauncher\HomeRemote\Device.json'
+        if(-not (Test-Path -LiteralPath $remoteFile -PathType Leaf)){exit 25}
+        $deviceState=Get-Content -LiteralPath $deviceFile -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+        if($deviceState.Environment -cne 'HomePC'){exit 25}
+        if($env:CAFE_HOME_MANAGED_VERSION -or $env:CAFE_HOME_MANAGED_NONCE -or $env:CAFE_HOME_MANAGED_AGENT_PID){
+            if(-not (Test-CafeHomeManagedWorkerBinding)){exit 25}
+            $managedPairing=Get-Content -LiteralPath $remoteFile -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+            if($env:CAFE_HOME_ACTION -cnotin @($managedPairing.allowed)){exit 25}
+        }
+        switch -CaseSensitive ($env:CAFE_HOME_ACTION){
+            'open-steam' {
+                if(Test-CafeHomeCS2Session){exit 26}
+                $steamPath=Get-SteamExecutable
+                if(-not $steamPath){exit 21}
+                if(Test-CafeHomeCS2Session){exit 26}
+                Start-Process -FilePath $steamPath -ErrorAction Stop
+                exit 20
+            }
+            'open-nvidia' {
+                if(Test-CafeHomeCS2Session){exit 26}
+                $nvidia=Open-NvidiaControlPanel -ReturnStatus -HomeRemoteGamingGuard
+                if($nvidia -is [string] -and $nvidia -ceq 'blocked_cs2'){exit 26}
+                if($nvidia){exit 20}
+                exit 21
+            }
+            'detect-pc' {
+                if(Get-SteamExecutable){exit 22}
+                exit 23
+            }
+            default {exit 24}
+        }
+    }catch{exit 24}
+}
+function Test-CafeHomeUnlockedDesktop {
+    if(-not [Environment]::UserInteractive){return $false}
+    try{
+        $proc=[Diagnostics.Process]::GetCurrentProcess()
+        try{$session=$proc.SessionId}finally{$proc.Dispose()}
+        if($session -eq 0){return $false}
+        if(-not ('CafeHomeDesktopGate' -as [type])){
+            Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class CafeHomeDesktopGate {
+    [DllImport("wtsapi32.dll", CharSet=CharSet.Unicode)]
+    private static extern bool WTSQuerySessionInformation(IntPtr server,int session,int info,out IntPtr data,out int size);
+    [DllImport("wtsapi32.dll")] private static extern void WTSFreeMemory(IntPtr data);
+    [DllImport("user32.dll")] private static extern IntPtr OpenInputDesktop(uint flags,bool inherit,uint access);
+    [DllImport("user32.dll")] private static extern bool CloseDesktop(IntPtr desktop);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+    private static extern bool GetUserObjectInformation(IntPtr obj,int index,StringBuilder text,int length,out int needed);
+    public static bool IsActive(int session) {
+        IntPtr data;
+        int size;
+        if(!WTSQuerySessionInformation(IntPtr.Zero,session,8,out data,out size) || data==IntPtr.Zero) return false;
+        try { if(size<4 || Marshal.ReadInt32(data)!=0) return false; }
+        finally { WTSFreeMemory(data); }
+        IntPtr desktop=OpenInputDesktop(0,false,1);
+        if(desktop==IntPtr.Zero) return false;
+        try {
+            var text=new StringBuilder(128);
+            int needed;
+            return GetUserObjectInformation(desktop,2,text,text.Capacity*2,out needed) &&
+                String.Equals(text.ToString(),"Default",StringComparison.OrdinalIgnoreCase);
+        } finally { CloseDesktop(desktop); }
+    }
+}
+'@ -ErrorAction Stop
+        }
+        return [CafeHomeDesktopGate]::IsActive($session)
+    }catch{return $false}
+}
+function Test-CafeHomePlayConfiguration([string]$Action) {
+    try{
+        $deviceFile=Join-Path $env:LOCALAPPDATA 'CafeLauncher\DeviceSettings.json'
+        $remoteFile=Join-Path $env:LOCALAPPDATA 'CafeLauncher\HomeRemote\Device.json'
+        $deviceState=Get-Content -LiteralPath $deviceFile -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+        if($deviceState.Environment -cne 'HomePC'){return $false}
+        $pairing=Get-Content -LiteralPath $remoteFile -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+        $allowed=@($pairing.allowed)
+        if($Action -ceq 'do-all' -and ('apply-profile' -cnotin $allowed -or 'apply-graphics' -cnotin $allowed -or 'play-exec' -cnotin $allowed -or 'logfc' -cnotin $allowed)){return $false}
+        if($Action -cnotin $allowed){return $false}
+        if($env:CAFE_HOME_MANAGED_VERSION -or $env:CAFE_HOME_MANAGED_NONCE -or $env:CAFE_HOME_MANAGED_AGENT_PID){
+            return (Test-CafeHomeManagedWorkerBinding)
+        }
+        return ($pairing.launcher -ceq $env:CAFE_SCRIPT)
+    }catch{return $false}
+}
+function Confirm-CafeHomePlayLocalGate([switch]$ChangesMayExist) {
+    if(-not $script:CafeHomePlayV2){return}
+    if($env:CAFE_HOME_PLAY_V2_ACTION -ceq 'do-all'){
+        if($script:CafeHomeDoAllChangesMayExist){$ChangesMayExist=$true}
+        if($script:CafeHomeDoAllStage -and (Test-Path -LiteralPath ($script:CafeHomeDoAllStage+'.stop') -PathType Leaf)){
+            if($ChangesMayExist){exit 35}
+            exit 32
+        }
+    }
+    if(-not (Test-CafeHomePlayConfiguration $env:CAFE_HOME_PLAY_V2_ACTION) -or -not (Test-CafeHomeUnlockedDesktop)){
+        if($ChangesMayExist){exit 35}
+        exit 34
+    }
+    if(Test-CafeHomeCS2Session){
+        if($ChangesMayExist){exit 35}
+        exit 33
+    }
+}
+
+$script:CafeHomePlayV2=$false
+$script:CafeHomeDoAllChangesMayExist=$false
+$script:CafeHomeDoAllStage=$null
+$script:CafeHomeDoAllDetailV1=$false
+$script:CafeHomeDoAllOutcomesV1=$false
+$script:CafeHomeDoAllLastDetail=''
+if($env:CAFE_HOME_PLAY_V2_ACTION){
+    if($env:CAFE_HOME_ACTION -or $env:CAFE_WEB_ACTION -or $env:CAFE_WEB_REQUEST_ID -or
+       $env:CAFE_WEB_RUNNER_UPDATED -or $env:CAFE_WEB_PROFILE_REVISION -or $env:CAFE_WEB_PROGRESS_DIR){exit 36}
+    if($env:CAFE_HOME_PLAY_V2_ACTION -cnotin @('apply-profile','apply-graphics','play-exec','logfc','rdyrepeek','do-all') -or
+       $env:CAFE_HOME_PLAY_V2_ID -cnotmatch '^[A-Za-z0-9_-]{43}$'){exit 36}
+    if($env:CAFE_HOME_PLAY_V2_ACTION -ceq 'rdyrepeek'){
+        if($env:CAFE_HOME_PLAY_V2_PROFILE -or $env:CAFE_HOME_PLAY_V2_REVISION){exit 36}
+    }elseif($env:CAFE_HOME_PLAY_V2_PROFILE -cnotmatch '^(FabMode|ArliMode|BrileMode|ArmlMode|OliMode|Provmode)$' -or
+             $env:CAFE_HOME_PLAY_V2_REVISION -cnotmatch '^[1-9][0-9]{0,8}$'){exit 36}
+    $script:CafeHomePlayV2=$true
+    if($env:CAFE_HOME_PLAY_V2_ACTION -ceq 'do-all'){
+        $parent=Join-Path $env:LOCALAPPDATA 'CafeLauncher\HomeRemote'
+        $stage=[string]$env:CAFE_HOME_DO_ALL_STAGE
+        if([string]::IsNullOrWhiteSpace($stage)){exit 36}
+        if([IO.Path]::GetDirectoryName($stage) -ine $parent -or [IO.Path]::GetFileName($stage) -cnotmatch '^do-all-[a-f0-9]{32}\.stage$'){exit 36}
+        $script:CafeHomeDoAllStage=$stage
+        $script:CafeHomeDoAllDetailV1=($env:CAFE_HOME_DO_ALL_DETAIL_V1 -ceq '1')
+        $script:CafeHomeDoAllOutcomesV1=($env:CAFE_HOME_DO_ALL_OUTCOMES_V1 -ceq '1')
+    }
+    Confirm-CafeHomePlayLocalGate
+}
+
+if($env:CAFE_WEB_ACTION -ceq 'detect-pc'){
+    try{
+        if($env:CAFE_WEB_ACTION -cne 'detect-pc' -or $env:CAFE_WEB_REQUEST_ID -notmatch '^[A-Za-z0-9_-]{43}$'){
+            throw 'Unsupported or invalid CafeLauncher web action context.'
+        }
+        $resultPath=[string]$env:CAFE_WEB_RESULT_FILE
+        $tempRoot=[IO.Path]::GetFullPath([IO.Path]::GetTempPath())
+        $fullResultPath=[IO.Path]::GetFullPath($resultPath)
+        if(-not $fullResultPath.StartsWith($tempRoot,[StringComparison]::OrdinalIgnoreCase) -or
+           [IO.Path]::GetExtension($fullResultPath) -cne '.json'){
+            throw 'CafeLauncher web result path is invalid.'
+        }
+        $diagnostics=Get-PCDiagnostics -AsObject
+        $json=ConvertTo-Json -InputObject $diagnostics -Depth 8 -Compress
+        [IO.File]::WriteAllText($fullResultPath,$json,(New-Object System.Text.UTF8Encoding($false)))
+        exit 0
+    }catch{
+        try{
+            if($env:CAFE_WEB_RESULT_FILE){
+                $errorPath=[IO.Path]::GetFullPath([string]$env:CAFE_WEB_RESULT_FILE)
+                $tempRoot=[IO.Path]::GetFullPath([IO.Path]::GetTempPath())
+                if($errorPath.StartsWith($tempRoot,[StringComparison]::OrdinalIgnoreCase)){
+                    [IO.File]::WriteAllText($errorPath+'.error','PC detection failed.',(New-Object System.Text.UTF8Encoding($false)))
+                }
+            }
+        }catch{}
+        exit 1
+    }
+}
+if($env:CAFE_WEB_ACTION -and $env:CAFE_WEB_ACTION -notin @('play-exec','apply-profile','apply-graphics','do-all','logfc','rdyrepeek')){exit 1}
+
+function Show-PCDiagnostics {
+    Write-Log 'PC detection started.'
+    $diagnosticsTiming=Start-CafeTimingOperation -Type 'Local' -Name 'PC diagnostics inventory' -Group Later
+    try {
+        $summary = Get-PCDiagnostics
+        foreach ($line in ($summary -split '\r?\n')) { if ($line) { Write-Log ('PC: ' + $line) } }
+        Complete-CafeTimingOperation -Id $diagnosticsTiming -Outcome 'Success'
+        $diagnosticsTiming=0
+        $formDialog = New-Object System.Windows.Forms.Form
+        $formDialog.Text='PC Detection - CafeLauncher'
+        $formDialog.ClientSize=[System.Drawing.Size]::new(755,445)
+        $formDialog.StartPosition='CenterParent'
+        $formDialog.BackColor=$BG
+        $formDialog.ForeColor=$WHITE
+        $formDialog.Font=New-Object System.Drawing.Font('Consolas',10)
+        $reportBox = New-Object System.Windows.Forms.TextBox
+        $reportBox.Location=[System.Drawing.Point]::new(12,12)
+        $reportBox.Size=[System.Drawing.Size]::new(731,385)
+        $reportBox.Multiline=$true
+        $reportBox.ReadOnly=$true
+        $reportBox.ScrollBars='Both'
+        $reportBox.WordWrap=$false
+        $reportBox.BackColor=$PANEL
+        $reportBox.ForeColor=$WHITE
+        $reportBox.Text=$summary
+        $formDialog.Controls.Add($reportBox)
+        $close = New-Object System.Windows.Forms.Button
+        $close.Text='Close'
+        $close.Location=[System.Drawing.Point]::new(633,404)
+        $close.Size=[System.Drawing.Size]::new(110,30)
+        $close.Add_Click({ $formDialog.Close() })
+        $formDialog.Controls.Add($close)
+        [void]$formDialog.ShowDialog($form)
+        $formDialog.Dispose()
+    } catch {
+        if($diagnosticsTiming){Complete-CafeTimingOperation -Id $diagnosticsTiming -Outcome 'Failed'}
+        Write-Log "PC detection failed: $($_.Exception.Message)" 'ERROR'
+    }
+}

@@ -4,9 +4,9 @@ Before making repository changes, read [`context.md`](./context.md) and inspect 
 
 When running or testing a development checkout, launch it with [`cafe-test.bat`](./cafe-test.bat), not `cafe.bat`. The test wrapper launches the `cafe.bat` beside it with update checks disabled. Use plain `cafe.bat` for the normal launcher behavior.
 
-Preserve unrelated user files and edits. Do not use destructive Git cleanup/reset commands. Keep `cafe.bat` in Windows CRLF format. When changing `graphics/ApplyGraphics.ps1`, update its pinned Git blob SHA in `cafe.bat` and bump `CAFE_RELEASE`.
+Preserve unrelated user files and edits. Do not use destructive Git cleanup/reset commands. The editable portable source is `launcher/portable-source/*.part`; `cafe.bat` is a tracked generated delivery artifact. Preserve exact CRLF and section order, do not edit generated `cafe.bat` directly, and run `py -B tools/cafe_portable_source.py generate` after source changes. When changing `graphics/ApplyGraphics.ps1`, update its pinned Git blob SHA in the owning source part and bump the sole canonical `CAFE_RELEASE` marker in `01-bootstrap.part`. After changing embedded shared features, run `py -B shared-features/pack_sources.py` to refresh canonical parts and regenerate.
 
-Before commits, merges, or pushes, the configured `.githooks` refreshes/checks the generated release metadata in `context.md`. If a hook refreshes it, review and commit the context change, then retry. New clones should run `tools/Install-GitHooks.ps1`. CI also checks context freshness. On `main`, GitHub Actions automatically bumps `CAFE_RELEASE` when a `cafe.bat` change arrives without a version bump, then validates and commits the generated release metadata. When changing `graphics/ApplyGraphics.ps1`, update its pinned Git blob SHA in `cafe.bat`; the same release workflow handles the version bump if needed.
+Before commits, merges, or pushes, the configured `.githooks` refreshes/checks the generated release metadata in `context.md`. If a hook refreshes it, review and commit the context change, then retry. New clones should run `tools/Install-GitHooks.ps1`. CI also checks context freshness. On `main`, GitHub Actions automatically bumps `CAFE_RELEASE` when a `cafe.bat` change arrives without a version bump, then validates and commits the generated release metadata. The bot updates the canonical bootstrap marker and generated BAT together. Hooks and CI refuse working/staged source-artifact mismatch.
 
 Do not push, merge, or change remote profile data unless the user requested it. Update `context.md` when implementation architecture, UI behavior, persistence, safety boundaries, or verification workflows change. Keep repository workflow rules here and current implementation details in `context.md`.
 
@@ -24,6 +24,7 @@ git fetch --no-tags origin main
 git diff --stat origin/main...HEAD
 git -c core.whitespace=cr-at-eol diff --check
 git -c core.whitespace=cr-at-eol diff --cached --check
+py -B tools/cafe_portable_source.py check
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-ContextFreshness.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-CafePowerShellReservedWrites.ps1
 ```

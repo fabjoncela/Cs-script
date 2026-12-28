@@ -1,0 +1,568 @@
+function Start-CafeTimingOperation {
+    param([string]$Type,[string]$Name,[string]$Uri='',[ValidateSet('Startup','Later')][string]$Group='Later')
+    return [CafeTimingTrace]::Start($Type,$Name,$Uri,$Group)
+}
+function Complete-CafeTimingOperation {
+    param([long]$Id,[string]$Outcome='Success',[int]$HttpStatus=0)
+    [CafeTimingTrace]::Complete($Id,$Outcome,$HttpStatus)
+}
+function Write-CafeStageMarker([string]$Stage){
+  try{
+    if($env:CAFE_STARTUP_STAGE_MARKERS -cne '1' -or [string]::IsNullOrWhiteSpace($env:CAFE_STARTUP_STAGE_LOG)){return}
+    $path=[IO.Path]::GetFullPath($env:CAFE_STARTUP_STAGE_LOG)
+    $temp=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
+    if([IO.Path]::GetDirectoryName($path) -ine $temp -or
+     [IO.Path]::GetFileName($path) -cnotmatch '\ACafeStartupStage-[a-f0-9]{32}\.log\z' -or
+     $Stage -cnotin @('PayloadEntry','FormConstructed','FirstPaint','ProfileSettled','UpdateSettled')){return}
+    if(-not (Get-Variable CafeStageSeen -Scope Script -EA Ignore)){$script:CafeStageSeen=@{}}
+    if($script:CafeStageSeen.ContainsKey($Stage)){return}
+    if(-not (Get-Variable CafeStageStream -Scope Script -EA Ignore)){
+      for($dir=[IO.DirectoryInfo]::new($temp);$null -ne $dir;$dir=$dir.Parent){
+        if(($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0){return}
+      }
+      $script:CafeStageStream=[IO.File]::Open($path,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::Read)
+      $script:CafeStagePath=$path
+    }
+    if($script:CafeStagePath -ine $path){return}
+    $line=('{0}|{1}|{2}{3}' -f $Stage,[Diagnostics.Stopwatch]::GetTimestamp(),[Diagnostics.Stopwatch]::Frequency,[Environment]::NewLine)
+    $bytes=[Text.Encoding]::ASCII.GetBytes($line)
+    $script:CafeStageStream.Write($bytes,0,$bytes.Length)
+    $script:CafeStageStream.Flush()
+    $script:CafeStageSeen[$Stage]=$true
+  }catch{}
+}
+Write-CafeStageMarker 'PayloadEntry'
+function Get-CafeTimingDelegates {
+    $startMethod=[CafeTimingTrace].GetMethod('StartLater',[type[]]@([string],[string],[string]))
+    $startStartupMethod=[CafeTimingTrace].GetMethod('Start',[type[]]@([string],[string],[string],[string]))
+    $completeMethod=[CafeTimingTrace].GetMethod('Complete',[type[]]@([long],[string],[int]))
+    return [pscustomobject]@{
+        Start=[Delegate]::CreateDelegate([Func[string,string,string,long]],$startMethod)
+        StartStartup=[Delegate]::CreateDelegate([Func[string,string,string,string,long]],$startStartupMethod)
+        Complete=[Delegate]::CreateDelegate([Action[long,string,int]],$completeMethod)
+    }
+}
+function New-CafeLauncherUpdateWorker {
+    param([Parameter(Mandatory=$true)][string]$Uri)
+    $timing=Get-CafeTimingDelegates
+    return [CafeLauncherUpdateBackgroundWorker]::new($Uri,$timing.StartStartup,$timing.Complete)
+}
+function Invoke-CafeTimedRequest {
+    param([string]$Name,[string]$Uri,[scriptblock]$Request,[ValidateSet('Startup','Later')][string]$Group='Later')
+    $timingId=Start-CafeTimingOperation -Type 'HTTP' -Name $Name -Uri $Uri -Group $Group
+    $httpStatus=0
+    try{
+        $result=& $Request
+        try{if($null -ne $result.StatusCode){$httpStatus=[int]$result.StatusCode}}catch{}
+        Complete-CafeTimingOperation -Id $timingId -Outcome 'Success' -HttpStatus $httpStatus
+        return $result
+    }catch{
+        try{if($_.Exception.Response.StatusCode){$httpStatus=[int]$_.Exception.Response.StatusCode}}catch{}
+        Complete-CafeTimingOperation -Id $timingId -Outcome 'Failed' -HttpStatus $httpStatus
+        throw
+    }
+}
+
+$script:CafeLauncherInitializationTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Launcher initialization' -Group Startup
+
+$script:LauncherRunningRelease='unknown'
+try{
+    $startupSource=[string]$env:CAFE_SCRIPT
+    if(-not [string]::IsNullOrWhiteSpace($startupSource) -and (Test-Path -LiteralPath $startupSource -PathType Leaf)){
+        $startupVersionMatch=[regex]::Match([IO.File]::ReadAllText($startupSource),'(?m)^# CAFE_RELEASE=(\d{4}\.\d{1,2}\.\d{1,2}\.\d+)\s*$')
+        if($startupVersionMatch.Success){$script:LauncherRunningRelease=$startupVersionMatch.Groups[1].Value}
+    }
+}catch{}
+
+$BG = [System.Drawing.Color]::FromArgb(20,23,30)
+$PANEL = [System.Drawing.Color]::FromArgb(31,36,46)
+$CARD = [System.Drawing.Color]::FromArgb(39,45,57)
+$BLACK = [System.Drawing.Color]::FromArgb(12,15,20)
+$BLUE = [System.Drawing.Color]::FromArgb(35,125,245)
+$WHITE = [System.Drawing.Color]::FromArgb(240,243,248)
+$MUTED = [System.Drawing.Color]::FromArgb(160,170,185)
+
+$script:LogPath = Join-Path $env:TEMP "CafeLauncher.log"
+$script:LogBox = $null
+$script:LiveLogHydrated = $false
+$script:LiveLogHydrating = $false
+$script:LiveLogSequence = 0
+$script:LiveLogHydrationCutoff = 0
+$script:LiveRemoteLogOffset = [long]0
+$script:LiveLogPendingEntries = New-Object 'System.Collections.Generic.List[object]'
+$script:LiveLogHydrationEntries = [string[]]@()
+$script:LiveLogHydrationIndex = 0
+$script:LiveLogHydrationWorker = $null
+$script:LiveLogHydrationTimer = $null
+$script:LiveLogHydrationTimingId = 0
+$script:ClearLogsButton = $null
+$script:LogFileSyncRoot = New-Object object
+$script:SentryDsn = 'https://0d97a16d9ecacc4ebced5dddd7b4aff1@o4512273562402816.ingest.de.sentry.io/4512273566007376'
+$script:SentryLogWorker = $null
+try {
+    $previousLog=@()
+    if(-not $env:CAFE_HOME_ACTION -and -not $env:CAFE_HOME_PLAY_V2_ACTION){
+        if(Test-Path -LiteralPath $script:LogPath -PathType Leaf){$previousLog=@(Get-Content -LiteralPath $script:LogPath -Tail 2000 -ErrorAction Stop)}
+        Set-Content -LiteralPath $script:LogPath -Value $previousLog -Encoding UTF8
+    }
+} catch {}
+
+function Add-LiveLogLine {
+    param([string]$Line,[switch]$NoScroll)
+    if(-not $script:LogBox -or $script:LogBox.IsDisposed){return}
+    $start=$script:LogBox.TextLength
+    $script:LogBox.SelectionStart=$start
+    $script:LogBox.SelectionLength=0
+    $script:LogBox.SelectionColor=$script:LogBaseColor
+    $script:LogBox.SelectionFont=$script:LogBaseFont
+    $script:LogBox.AppendText($Line + [Environment]::NewLine)
+
+    $rules=@(
+        @{Pattern='^\d{2}:\d{2}:\d{2}';Color=[System.Drawing.Color]::FromArgb(130,145,165)},
+        @{Pattern='\[(ERROR|WARN|RESULT|SUMMARY)\]';Color=[System.Drawing.Color]::FromArgb(255,190,105)}
+    )
+    foreach($rule in $rules){
+        foreach($match in [regex]::Matches($Line,$rule.Pattern)){
+            $script:LogBox.Select($start+$match.Index,$match.Length)
+            $script:LogBox.SelectionColor=$rule.Color
+        }
+    }
+    $messageMatch=[regex]::Match($Line,'\[(ERROR|WARN)\] (.*)$')
+    if($messageMatch.Success -and $messageMatch.Groups[2].Length -gt 0){
+        $detailColor=if($messageMatch.Groups[1].Value -eq 'ERROR'){[System.Drawing.Color]::FromArgb(255,115,115)}else{[System.Drawing.Color]::FromArgb(255,190,105)}
+        $script:LogBox.Select($start+$messageMatch.Groups[2].Index,$messageMatch.Groups[2].Length)
+        $script:LogBox.SelectionColor=$detailColor
+    }
+    $valueRules=@(
+        @{Pattern='(?i)\brequested\s*:?[ ]*[^|]+';Color=[System.Drawing.Color]::FromArgb(120,175,255)},
+        @{Pattern='(?i)\bactual\s*:?[ ]*[^|]+';Color=[System.Drawing.Color]::FromArgb(100,215,230)},
+        @{Pattern='(?i)\btarget\s*:?[ ]*[^|]+';Color=[System.Drawing.Color]::FromArgb(195,150,245)}
+    )
+    foreach($rule in $valueRules){
+        foreach($match in [regex]::Matches($Line,$rule.Pattern)){
+            $script:LogBox.Select($start+$match.Index,$match.Length)
+            $script:LogBox.SelectionColor=$rule.Color
+        }
+    }
+    $statusColors=@{
+        APPLIED=[System.Drawing.Color]::FromArgb(105,220,140)
+        SUCCESS=[System.Drawing.Color]::FromArgb(105,220,140)
+        FAILED=[System.Drawing.Color]::FromArgb(255,115,115)
+        ERROR=[System.Drawing.Color]::FromArgb(255,115,115)
+        PARTIAL=[System.Drawing.Color]::FromArgb(255,190,105)
+        FALLBACK=[System.Drawing.Color]::FromArgb(255,190,105)
+        UNVERIFIED=[System.Drawing.Color]::FromArgb(255,190,105)
+        WARN=[System.Drawing.Color]::FromArgb(255,190,105)
+        SKIPPED=[System.Drawing.Color]::FromArgb(150,180,220)
+        PENDING=[System.Drawing.Color]::FromArgb(150,180,220)
+    }
+    foreach($status in $statusColors.Keys){
+        foreach($match in [regex]::Matches($Line,('(?i)\b'+[regex]::Escape($status)+'\b'))){
+            $script:LogBox.Select($start+$match.Index,$match.Length)
+            $script:LogBox.SelectionColor=$statusColors[$status]
+        }
+    }
+    foreach($match in [regex]::Matches($Line,'\b(FabMode|ArliMode|ArmlMode|OliMode|BrileMode|Provmode|Apply Graphics|Play \+ Exec|Save Locally|Save & Sync)\b')){
+        $script:LogBox.Select($start+$match.Index,$match.Length)
+        $script:LogBox.SelectionFont=$script:LogBoldFont
+    }
+
+    if(-not $NoScroll){
+        $script:LogBox.SelectionStart=$script:LogBox.TextLength
+        $script:LogBox.SelectionLength=0
+        $script:LogBox.SelectionColor=$script:LogBaseColor
+        $script:LogBox.SelectionFont=$script:LogBaseFont
+        $script:LogBox.ScrollToCaret()
+    }
+}
+function Complete-LiveLogHistoryHydration {
+    if($script:LiveLogHydrationTimer){$script:LiveLogHydrationTimer.Stop()}
+    $pending=@()
+    [System.Threading.Monitor]::Enter($script:LogFileSyncRoot)
+    try {
+        $pending=$script:LiveLogPendingEntries.ToArray()
+        $script:LiveLogPendingEntries.Clear()
+        $script:LiveLogHydrating=$false
+        $script:LiveLogHydrated=$true
+    }finally{[System.Threading.Monitor]::Exit($script:LogFileSyncRoot)}
+    foreach($entry in $pending){Add-LiveLogLine -Line ([string]$entry.Line)}
+    if($script:ClearLogsButton -and -not $script:ClearLogsButton.IsDisposed){$script:ClearLogsButton.Enabled=$true}
+    if($script:LiveLogHydrationTimingId){Complete-CafeTimingOperation -Id $script:LiveLogHydrationTimingId -Outcome 'Success';$script:LiveLogHydrationTimingId=0}
+    if($script:StatusLine -and -not $script:StatusLine.IsDisposed -and $script:StatusLine.Text -eq 'Loading recent logs...'){$script:StatusLine.Text='Logs loaded.'}
+}
+function Initialize-LiveLogHistory {
+    if($script:LiveLogHydrated -or $script:LiveLogHydrating -or -not $script:LogBox -or $script:LogBox.IsDisposed){return}
+    $script:LiveLogHydrationTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Retained log load' -Group Later
+    try {
+        [System.Threading.Monitor]::Enter($script:LogFileSyncRoot)
+        try {
+            $script:LiveLogHydrating=$true
+            $script:LiveLogHydrationCutoff=$script:LiveLogSequence
+            $script:LiveLogPendingEntries.Clear()
+            $snapshotLength=if(Test-Path -LiteralPath $script:LogPath -PathType Leaf){[int64](Get-Item -LiteralPath $script:LogPath -ErrorAction Stop).Length}else{[int64]0}
+            $script:LiveRemoteLogOffset=$snapshotLength
+        }finally{[System.Threading.Monitor]::Exit($script:LogFileSyncRoot)}
+        $script:LogBox.Clear()
+        if($script:StatusLine -and -not $script:StatusLine.IsDisposed){$script:StatusLine.Text='Loading recent logs...'}
+        if($script:ClearLogsButton -and -not $script:ClearLogsButton.IsDisposed){$script:ClearLogsButton.Enabled=$false}
+        $worker=[CafeLiveLogHistoryBackgroundWorker]::new([string]$script:LogPath,[long]$snapshotLength)
+        $script:LiveLogHydrationWorker=$worker
+        $script:LiveLogHydrationTimer.Start()
+    }catch{
+        [System.Threading.Monitor]::Enter($script:LogFileSyncRoot)
+        try{$script:LiveLogPendingEntries.Clear();$script:LiveLogHydrating=$false}
+        finally{[System.Threading.Monitor]::Exit($script:LogFileSyncRoot)}
+        if($script:ClearLogsButton -and -not $script:ClearLogsButton.IsDisposed){$script:ClearLogsButton.Enabled=$true}
+        if($script:StatusLine -and -not $script:StatusLine.IsDisposed){$script:StatusLine.Text='Could not load log history; hide and reopen Show Logs to retry.'}
+        if($script:LiveLogHydrationTimingId){Complete-CafeTimingOperation -Id $script:LiveLogHydrationTimingId -Outcome 'Failed';$script:LiveLogHydrationTimingId=0}
+        Write-Log ('Retained log load could not start: '+$_.Exception.Message) 'WARN'
+    }
+}
+function Write-Log {
+    param([string]$Message, [string]$Level = "INFO", [string]$LiveMessage=$null, [string]$FileDetail=$null)
+    $line = "{0} [{1}] {2}" -f (Get-Date -Format "HH:mm:ss"), $Level, $Message
+    if(-not [string]::IsNullOrWhiteSpace($FileDetail)){$line+=[Environment]::NewLine+$FileDetail}
+    $visibleMessage=if($PSBoundParameters.ContainsKey('LiveMessage')){$LiveMessage}else{$Message}
+    $liveLine="{0} [{1}] {2}" -f (Get-Date -Format "HH:mm:ss"), $Level, ([regex]::Replace([string]$visibleMessage,'\s+',' ').Trim())
+    if($script:StepScope){
+        if($Level -eq "ERROR"){$script:StepScopeError=$true}
+        elseif($Level -eq "WARN"){$script:StepScopeWarning=$true}
+    }
+    $appendLive=$false
+    [System.Threading.Monitor]::Enter($script:LogFileSyncRoot)
+    try {
+        try { Add-Content -LiteralPath $script:LogPath -Value $line -Encoding UTF8 } catch {}
+        $script:LiveLogSequence++
+        $liveSequence=$script:LiveLogSequence
+        if($script:LiveLogHydrating){
+            $script:LiveLogPendingEntries.Add([pscustomobject]@{Sequence=$liveSequence;Line=$liveLine})
+        }elseif($script:LiveLogHydrated -and $liveSequence -gt $script:LiveLogHydrationCutoff){$appendLive=$true}
+    }finally{[System.Threading.Monitor]::Exit($script:LogFileSyncRoot)}
+    if($script:StatusLine -and -not $script:StatusLine.IsDisposed -and
+        $Level -in @('ERROR','WARN','RESULT','SUMMARY')){
+        try {
+            $messageForStatus=[regex]::Replace([string]$visibleMessage,'\s+',' ').Trim()
+            if($script:StatusLine.InvokeRequired){
+                [void]$script:StatusLine.BeginInvoke([Action]{
+                    $script:StatusLine.Text=$messageForStatus
+                })
+            }else{
+                $script:StatusLine.Text=$messageForStatus
+                $script:StatusLine.ForeColor=if($Level -eq 'ERROR'){
+                    [System.Drawing.Color]::FromArgb(255,128,128)
+                }elseif($Level -eq 'WARN'){
+                    [System.Drawing.Color]::FromArgb(255,190,105)
+                }else{$MUTED}
+            }
+        }catch{}
+    }
+    if ($appendLive -and $script:LogBox -and -not $script:LogBox.IsDisposed) {
+        try {
+            if ($script:LogBox.InvokeRequired) {
+                $null = $script:LogBox.BeginInvoke([Action]{
+                    if($script:LiveLogHydrated -and $liveSequence -gt $script:LiveLogHydrationCutoff){
+                        Add-LiveLogLine -Line $liveLine
+                    }
+                })
+            } elseif($liveSequence -gt $script:LiveLogHydrationCutoff) {
+                Add-LiveLogLine -Line $liveLine
+            }
+        } catch {}
+    }
+}
+function New-CafeSentryLogWorker {
+    if(-not ('CafeSentryLogWorker' -as [type])){
+        Add-Type -Language CSharp -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Globalization;
+using System.IO;
+using System.Net;
+using System.Text;
+
+public sealed class CafeSentryLogWorker : BackgroundWorker {
+    private readonly string dsn;
+    private readonly string logPath;
+    private readonly string release;
+    private readonly Func<string, string, string, long> timingStart;
+    private readonly Action<long, string, int> timingComplete;
+    public string ReportId { get; private set; }
+    public string ErrorText { get; private set; }
+
+    public CafeSentryLogWorker(string dsn, string logPath, string release, Func<string, string, string, long> timingStart, Action<long, string, int> timingComplete) {
+        this.dsn = dsn;
+        this.logPath = logPath;
+        this.release = release;
+        this.timingStart = timingStart;
+        this.timingComplete = timingComplete;
+        DoWork += delegate(object sender, DoWorkEventArgs e) {
+            try { Send(); }
+            catch (WebException error) {
+                var response = error.Response as HttpWebResponse;
+                if (response != null) {
+                    using (response) {
+                        ErrorText = "Sentry returned HTTP " + (int)response.StatusCode + " (" + response.StatusDescription + ").";
+                    }
+                } else { ErrorText = error.Message; }
+            }
+            catch (Exception error) { ErrorText = error.Message; }
+        };
+    }
+
+    private static byte[] Utf8(string value) { return new UTF8Encoding(false).GetBytes(value); }
+
+    private static byte[] ReadLog(string path) {
+        using (var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+        using (var copy = new MemoryStream()) {
+            file.CopyTo(copy);
+            return copy.ToArray();
+        }
+    }
+
+    private void Send() {
+        Uri uri;
+        if (!Uri.TryCreate(dsn, UriKind.Absolute, out uri) || uri.Scheme != Uri.UriSchemeHttps)
+            throw new InvalidOperationException("The Sentry DSN must be a valid HTTPS URL.");
+        string path = uri.AbsolutePath.TrimEnd('/');
+        int lastSlash = path.LastIndexOf('/');
+        string projectId = path.Substring(lastSlash + 1);
+        if (String.IsNullOrEmpty(projectId) || String.IsNullOrEmpty(uri.UserInfo))
+            throw new InvalidOperationException("The Sentry DSN is missing its project ID or public key.");
+        string publicKey = uri.UserInfo.Split(':')[0];
+        string prefix = path.Substring(0, lastSlash);
+        var endpoint = new UriBuilder(uri.Scheme, uri.Host, uri.IsDefaultPort ? -1 : uri.Port);
+        endpoint.Path = prefix + "/api/" + projectId + "/envelope/";
+
+        byte[] log = ReadLog(logPath);
+        string id = Guid.NewGuid().ToString("N");
+        string sentAt = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", CultureInfo.InvariantCulture);
+        byte[] envelopeHeader = Utf8("{\"event_id\":\"" + id + "\",\"sent_at\":\"" + sentAt + "\"}\n");
+        byte[] eventBody = Utf8("{\"event_id\":\"" + id + "\",\"timestamp\":\"" + sentAt +
+            "\",\"platform\":\"other\",\"level\":\"error\",\"logger\":\"CafeLauncher\",\"message\":\"User sent CafeLauncher logs\",\"release\":\"" +
+            release + "\",\"fingerprint\":[\"cafelauncher-log-report\",\"" + id + "\"]}");
+        byte[] eventHeader = Utf8("{\"type\":\"event\",\"length\":" + eventBody.Length.ToString(CultureInfo.InvariantCulture) +
+            ",\"content_type\":\"application/json\"}\n");
+        byte[] attachmentHeader = Utf8("{\"type\":\"attachment\",\"length\":" + log.Length.ToString(CultureInfo.InvariantCulture) +
+            ",\"filename\":\"CafeLauncher.log\",\"content_type\":\"text/plain\"}\n");
+        byte[] newline = new byte[] { 10 };
+
+        long timingId = timingStart("HTTP", "Sentry log submission", endpoint.Uri.ToString());
+        int httpStatus = 0;
+        try {
+        var request = (HttpWebRequest)WebRequest.Create(endpoint.Uri);
+        request.Method = "POST";
+        request.ContentType = "application/x-sentry-envelope";
+        request.UserAgent = "CafeLauncher-Log-Report";
+        request.Headers["X-Sentry-Auth"] = "Sentry sentry_version=7, sentry_client=cafelauncher/1.0, sentry_key=" + publicKey;
+        request.AllowAutoRedirect = false;
+        request.Timeout = 30000;
+        request.ReadWriteTimeout = 30000;
+        request.ContentLength = (long)envelopeHeader.Length + eventHeader.Length + eventBody.Length +
+            newline.Length + attachmentHeader.Length + log.Length + newline.Length;
+        using (var stream = request.GetRequestStream()) {
+            stream.Write(envelopeHeader, 0, envelopeHeader.Length);
+            stream.Write(eventHeader, 0, eventHeader.Length);
+            stream.Write(eventBody, 0, eventBody.Length);
+            stream.Write(newline, 0, newline.Length);
+            stream.Write(attachmentHeader, 0, attachmentHeader.Length);
+            stream.Write(log, 0, log.Length);
+            stream.Write(newline, 0, newline.Length);
+        }
+        using (var response = (HttpWebResponse)request.GetResponse()) {
+            httpStatus = (int)response.StatusCode;
+            if ((int)response.StatusCode < 200 || (int)response.StatusCode >= 300)
+                throw new InvalidOperationException("Sentry returned HTTP " + (int)response.StatusCode + ".");
+        }
+        timingComplete(timingId, "Success", httpStatus);
+        ReportId = id;
+        } catch (WebException error) {
+            var response = error.Response as HttpWebResponse;
+            if (response != null) httpStatus = (int)response.StatusCode;
+            timingComplete(timingId, "Failed", httpStatus);
+            throw;
+        } catch (Exception) {
+            timingComplete(timingId, "Failed", httpStatus);
+            throw;
+        }
+    }
+}
+'@
+    }
+    $timing=Get-CafeTimingDelegates
+    return (New-Object CafeSentryLogWorker($script:SentryDsn,$script:LogPath,$script:LauncherRunningRelease,$timing.Start,$timing.Complete))
+}
+
+$script:GitHubRateLimitSnapshot=$null
+$script:GitHubRateLimitLabel=$null
+$script:CloudReadSource='Checking'
+$script:CloudReadSourceLabel=$null
+function Set-CafeCloudReadSourceDisplay {
+    param([ValidateSet('Checking','Backend','GitHubMirror','LocalFallback','LocalPending')][string]$Source)
+    $script:CloudReadSource=$Source
+    if($script:CloudReadSourceLabel -and -not $script:CloudReadSourceLabel.IsDisposed){
+        switch($Source){
+            'Backend' {$script:CloudReadSourceLabel.Text='Read source: Backend API';$script:CloudReadSourceLabel.ForeColor=$script:DashboardPalette.Accent;break}
+            'GitHubMirror' {$script:CloudReadSourceLabel.Text='Read source: GitHub fallback';$script:CloudReadSourceLabel.ForeColor=[System.Drawing.Color]::FromArgb(255,190,105);break}
+            'LocalFallback' {$script:CloudReadSourceLabel.Text='Read source: Local data';$script:CloudReadSourceLabel.ForeColor=$script:DashboardPalette.Muted;break}
+            'LocalPending' {$script:CloudReadSourceLabel.Text='Read source: Local pending edits';$script:CloudReadSourceLabel.ForeColor=[System.Drawing.Color]::FromArgb(255,190,105);break}
+            default {$script:CloudReadSourceLabel.Text='Read source: Checking backend';$script:CloudReadSourceLabel.ForeColor=$script:DashboardPalette.Muted}
+        }
+    }
+    if($script:GitHubRateLimitLabel -and -not $script:GitHubRateLimitLabel.IsDisposed){
+        $script:GitHubRateLimitLabel.Visible=($Source -eq 'GitHubMirror')
+    }
+}
+function Set-CafeGitHubRateLimitDisplay {
+    param([string]$Remaining,[string]$Limit)
+    $remainingValue=0;$limitValue=0
+    if(-not [int]::TryParse($Remaining,[ref]$remainingValue) -or
+       -not [int]::TryParse($Limit,[ref]$limitValue) -or $limitValue -le 0 -or
+       $remainingValue -lt 0 -or $remainingValue -gt $limitValue){return}
+    $snapshot=[pscustomobject]@{Remaining=$remainingValue;Limit=$limitValue;CheckedAt=[DateTime]::Now}
+    $script:GitHubRateLimitSnapshot=$snapshot
+    if(-not $script:GitHubRateLimitLabel -or $script:GitHubRateLimitLabel.IsDisposed){return}
+    $labelText=("GitHub API: {0}/{1} left`nLast checked {2}" -f $remainingValue,$limitValue,$snapshot.CheckedAt.ToString('HH:mm:ss'))
+    try{
+        $script:GitHubRateLimitLabel.Text=$labelText
+        $script:GitHubRateLimitLabel.ForeColor=if($remainingValue -le 5){[System.Drawing.Color]::FromArgb(255,150,120)}else{$MUTED}
+        $script:GitHubRateLimitLabel.Visible=($script:CloudReadSource -eq 'GitHubMirror')
+    }catch{}
+}
+function Update-CafeGitHubRateLimitFromHeaders {
+    param($Headers)
+    if(-not $Headers){return}
+    try{
+        Set-CafeGitHubRateLimitDisplay -Remaining ([string]$Headers['X-RateLimit-Remaining']) `
+            -Limit ([string]$Headers['X-RateLimit-Limit'])
+    }catch{}
+}
+function Invoke-CafeGitHubRestMethod {
+    param([Parameter(Mandatory=$true)][string]$Uri,[string]$Method='Get',
+          [hashtable]$Headers=@{},[int]$TimeoutSec=30,[int]$MaximumRedirection=5,
+          [string]$ContentType,[object]$Body,[string]$TimingName,
+          [ValidateSet('Startup','Later')][string]$TimingGroup='Later')
+    $request=@{
+        Uri=$Uri;Method=$Method;Headers=$Headers;TimeoutSec=$TimeoutSec
+        MaximumRedirection=$MaximumRedirection;UseBasicParsing=$true;ErrorAction='Stop'
+    }
+    if($ContentType){$request.ContentType=$ContentType}
+    if($PSBoundParameters.ContainsKey('Body')){$request.Body=$Body}
+    $operationName=if([string]::IsNullOrWhiteSpace($TimingName)){'GitHub '+$Method}else{$TimingName}
+    $timingId=Start-CafeTimingOperation -Type 'HTTP' -Name $operationName -Uri $Uri -Group $TimingGroup
+    $httpStatus=0
+    try{$response=Invoke-WebRequest @request;$httpStatus=[int]$response.StatusCode}
+    catch{
+        if($_.Exception.Response){Update-CafeGitHubRateLimitFromHeaders -Headers $_.Exception.Response.Headers}
+        try{if($_.Exception.Response.StatusCode){$httpStatus=[int]$_.Exception.Response.StatusCode}}catch{}
+        Complete-CafeTimingOperation -Id $timingId -Outcome 'Failed' -HttpStatus $httpStatus
+        throw
+    }
+    Complete-CafeTimingOperation -Id $timingId -Outcome 'Success' -HttpStatus $httpStatus
+    Update-CafeGitHubRateLimitFromHeaders -Headers $response.Headers
+    if([string]::IsNullOrWhiteSpace([string]$response.Content)){return $null}
+    try{return ($response.Content | ConvertFrom-Json -ErrorAction Stop)}catch{return [string]$response.Content}
+}
+
+$script:StepResults=New-Object 'System.Collections.Generic.List[object]'
+$script:RunOutcomes=New-Object 'System.Collections.Generic.List[object]'
+$script:StepScope=$null
+$script:StepScopeError=$false
+$script:StepScopeWarning=$false
+$script:ActiveRunName=''
+function Set-RunOutcome {
+    param([string]$Run,[string]$Setting,[string]$Requested,[string]$Target,
+          [ValidateSet('APPLIED','FALLBACK','UNVERIFIED','SKIPPED','FAILED','PENDING')][string]$Status,
+          [string]$Actual='',[string]$Detail='',[ValidateSet('','PhysXAutomationDisabled','ScalingOverrideManualOnly')][string]$Reason='')
+    if([string]::IsNullOrWhiteSpace($Run)){ $Run='Manual action' }
+    foreach($old in @($script:RunOutcomes | Where-Object {$_.Run -eq $Run -and $_.Setting -eq $Setting})){
+        [void]$script:RunOutcomes.Remove($old)
+    }
+    $script:RunOutcomes.Add([pscustomobject]@{
+        Run=$Run;Setting=$Setting;Requested=$Requested;Target=$Target;Status=$Status;Actual=$Actual;Detail=$Detail;Reason=$Reason
+    })
+}
+function Clear-RunOutcomes {
+    param([string]$Run)
+    foreach($old in @($script:RunOutcomes | Where-Object {$_.Run -eq $Run})){
+        [void]$script:RunOutcomes.Remove($old)
+    }
+}
+function Set-StepResult {
+    param([string]$Run,[string]$Step,[ValidateSet('SUCCESS','PARTIAL','SKIPPED','FAILED','PENDING')][string]$Status,[string]$Detail='')
+    foreach($old in @($script:StepResults | Where-Object {$_.Run -eq $Run -and $_.Step -eq $Step})){
+        [void]$script:StepResults.Remove($old)
+    }
+    $script:StepResults.Add([pscustomobject]@{Run=$Run;Step=$Step;Status=$Status;Detail=$Detail})
+    Write-Log ($Run+' | '+$Step+' | '+$Status+$(if($Detail){' | '+$Detail}else{''})) 'RESULT'
+}
+function Start-StepScope {
+    param([string]$Run,[string]$Step)
+    $script:StepScope=[pscustomobject]@{Run=$Run;Step=$Step}
+    $script:StepScopeError=$false
+    $script:StepScopeWarning=$false
+}
+function Complete-StepScope {
+    param([string]$Detail='Step finished; consult detailed logs for verification.')
+    if(-not $script:StepScope){return}
+    $scope=$script:StepScope
+    $errorSeen=$script:StepScopeError
+    $warnSeen=$script:StepScopeWarning
+    $script:StepScope=$null
+    $state=if($errorSeen){'FAILED'}elseif($warnSeen){'PARTIAL'}else{'SUCCESS'}
+    if($errorSeen){$Detail='One or more errors reported. '+$Detail}
+    elseif($warnSeen){$Detail='One or more warnings were reported; step may be partially applied. '+$Detail}
+    Set-StepResult -Run $scope.Run -Step $scope.Step -Status $state -Detail $Detail
+}
+function Get-StepRecoveryAdvice {
+    param([string]$Step,[string]$Status)
+    if($Status -eq 'PENDING'){
+        return 'This action is still running. Keep the launcher open, allow the helper download if prompted, and check LIVE LOGS for completion.'
+    }
+    if($Status -eq 'PARTIAL'){
+        return 'Open LIVE LOGS and review the warnings for this step; verify the affected setting before retrying the profile.'
+    }
+    switch -Wildcard ($Step) {
+        'Windows mouse speed/acceleration' { return 'Check LIVE LOGS for Windows read-back or permission errors, then verify pointer speed and acceleration in Windows Mouse settings.' }
+        'NVIDIA settings' { return 'Check LIVE LOGS for the failed display, vibrance, or scaling operation; confirm the NVIDIA driver and requested display mode, then retry.' }
+        'Install CS2 *' { return 'Check internet access and the CS2 cfg folder under the active Steam account; confirm the profile CFG URL or local file, then retry.' }
+        'Launch apps*' { return 'Check the configured application paths and whether each app is installed; fix the missing path and retry Launch Apps.' }
+        'Logitech live DPI' { return 'Check LIVE LOGS for the selected mouse/dongle and DPI read-back; keep the intended mouse connected and retry after helper download finishes.' }
+        'Delayed Logitech DPI verification' { return 'Keep the target mouse connected, then retry the profile and confirm the requested DPI in LIVE LOGS.' }
+        default { return 'Open LIVE LOGS for the error details for this step, resolve the reported device, permission, file, or network issue, then retry the profile.' }
+    }
+}
+function Write-RunSummary {
+    param([string]$Run)
+    $items=@($script:StepResults | Where-Object {$_.Run -eq $Run})
+    $counts=@{}
+    foreach($state in @('SUCCESS','PARTIAL','SKIPPED','FAILED','PENDING')){$counts[$state]=@($items | Where-Object {$_.Status -eq $state}).Count}
+    Write-Log ($Run+': '+$counts.SUCCESS+' SUCCESS, '+$counts.PARTIAL+' PARTIAL, '+$counts.SKIPPED+' SKIPPED, '+$counts.FAILED+' FAILED, '+$counts.PENDING+' PENDING') 'SUMMARY'
+    foreach($item in @($items | Where-Object {$_.Status -in @('PARTIAL','FAILED','PENDING')})){
+        $level=if($item.Status -eq 'FAILED'){'ERROR'}else{'WARN'}
+        $detail=if([string]::IsNullOrWhiteSpace([string]$item.Detail)){'No additional error detail was recorded.'}else{[string]$item.Detail}
+        $advice=Get-StepRecoveryAdvice -Step ([string]$item.Step) -Status ([string]$item.Status)
+        Write-Log ($Run+' | '+$item.Step+' | '+$item.Status+': '+$detail+' Next: '+$advice) $level
+    }
+    $outcomes=@($script:RunOutcomes | Where-Object {$_.Run -eq $Run})
+    foreach($outcome in $outcomes){
+        $parts=@($Run+' | '+$outcome.Setting+' | '+$outcome.Status)
+        if($outcome.Requested){$parts+=('requested: '+$outcome.Requested)}
+        if($outcome.Target){$parts+=('target: '+$outcome.Target)}
+        if($outcome.Actual){$parts+=('actual: '+$outcome.Actual)}
+        if($outcome.Detail){$parts+=('detail: '+$outcome.Detail)}
+        $liveParts=@($outcome.Setting+' - '+$outcome.Status)
+        if($outcome.Requested){$liveParts+=('requested '+$outcome.Requested)}
+        if($outcome.Target){$liveParts+=('target '+$outcome.Target)}
+        if($outcome.Actual){$liveParts+=('actual '+$outcome.Actual)}
+        if($outcome.Status -ne 'APPLIED' -and $outcome.Detail){$liveParts+=('detail '+$outcome.Detail)}
+        Write-Log -Message ($parts -join ' | ') -Level 'INFO' -LiveMessage ($liveParts -join ' | ')
+    }
+    $outcomeCounts=@{}
+    foreach($state in @('APPLIED','FALLBACK','UNVERIFIED','SKIPPED','FAILED','PENDING')){
+        $outcomeCounts[$state]=@($outcomes | Where-Object {$_.Status -eq $state}).Count
+    }
+    Write-Log ($Run+' settings: '+$outcomeCounts.APPLIED+' APPLIED, '+$outcomeCounts.FALLBACK+' FALLBACK, '+$outcomeCounts.UNVERIFIED+' UNVERIFIED, '+$outcomeCounts.SKIPPED+' SKIPPED, '+$outcomeCounts.FAILED+' FAILED, '+$outcomeCounts.PENDING+' PENDING') 'SUMMARY'
+}
+
+Write-Log "Launcher starting."
+
