@@ -103,25 +103,45 @@ if($first.Count -ne 1 -or $first[0].Clauses[0].Item2.Extent.Text -notmatch 'Meas
     $first[0].ElseClause.Extent.Text -notmatch 'Start-HostedCoreWindowObserver'){throw 'Splash first shortcut sample is not first actual launch'}
 if($childAst.Extent.Text -notmatch 'foreach\(\$i in \$\(if\(\$SplashComparisonReview\)\{2,3\}else\{1,2,3\}\)\)\{Measure-HostedCoreMatchedWindow'){throw 'Splash repeat sample sequence changed'}
 if($ast.Extent.Text -notmatch '(?s)Matched exact managed window did not exit.*?if\(\$SplashComparison -and \$Trial -eq 1\).*?PHASE: exact first visible window'){throw 'First-window evidence must follow actual graceful window close'}
-# Exercise both exact splash source guards alone, not their account/launch code.
+# Exercise exact source guards alone. The alternate-credential child is
+# deliberately given a clean environment, not the supervisor's GitHub
+# variables/tokens. No local account, credential, proof or launch is created.
 foreach($leaf in 'Test-CafeHostedCoreSetup.ps1','Invoke-CafeHostedCoreSetupChild.ps1'){
     $e=$null;$t=$null;$a=[Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot $leaf),[ref]$t,[ref]$e)
     $g=@($a.FindAll({param($n) $n -is [Management.Automation.Language.IfStatementAst] -and $n.Extent.Text.StartsWith('if($SplashComparisonReview -and')},$true))
     if($e.Count -or $g.Count -ne 1){throw 'Missing closed splash guard'}
     $block=[scriptblock]::Create($g[0].Extent.Text)
+    $isSupervisor=$leaf -ceq 'Test-CafeHostedCoreSetup.ps1'
+    if($isSupervisor){
+        foreach($key in 'GITHUB_ACTOR','GITHUB_TRIGGERING_ACTOR','GITHUB_RUN_ATTEMPT'){if(-not $g[0].Extent.Text.Contains('$env:'+$key)){throw 'Supervisor owner-attempt gate missing'}}
+        if($a.Extent.Text -notmatch '(?s)\$info\.UserName=\$name.*?\$info\.LoadUserProfile=\$true.*?Windows builds the new profile environment.*?\$worker=\[Diagnostics\.Process\]::Start\(\$info\)'){throw 'Expected alternate credential profile contract missing'}
+    }elseif($g[0].Extent.Text -match '\$env:'){throw 'Child role guard depends on supervisor environment'}
     $save=@{};foreach($k in 'GITHUB_ACTOR','GITHUB_TRIGGERING_ACTOR','GITHUB_RUN_ATTEMPT'){$save[$k]=[Environment]::GetEnvironmentVariable($k,'Process')}
     try{
-        $env:GITHUB_ACTOR='fabjoncela';$env:GITHUB_TRIGGERING_ACTOR='fabjoncela';$env:GITHUB_RUN_ATTEMPT='1'
+        foreach($k in $save.Keys){[Environment]::SetEnvironmentVariable($k,$null,'Process')}
         $SplashComparisonReview=$true;$IndependentStartupReview=$true;$DiagnosticStagesReview=$true;$Post370ComparisonReview=$true;$RequireFreshBackend=$true
         $MatchedStartupReview=$false;$CombinedFunctionalReview=$false;$Manual282Review=$false;$Manual283Review=$false;$Entry273Review=$false;$Repair273Review=$false;$Scenario='Setup'
-        $splashCandidateSource='75374d24dc44967bd4273fb01dd5d3f04715636a';$Published=$false;$FirstVersion='2026.12.28.3';$FirstSource=$splashCandidateSource;& $block
+        $splashCandidateSource='75374d24dc44967bd4273fb01dd5d3f04715636a';$Published=$false;$FirstVersion='2026.12.28.3';$FirstSource=$splashCandidateSource
+        if($isSupervisor){
+            try{& $block;throw 'Unexpected absent supervisor identity admission'}catch{if($_.Exception.Message -cne 'Wrong exact Core splash comparison reviewer.'){throw}}
+            $env:GITHUB_ACTOR='fabjoncela';$env:GITHUB_TRIGGERING_ACTOR='fabjoncela';$env:GITHUB_RUN_ATTEMPT='1'
+        }
+        # The child role gate accepts exact inputs with no GitHub environment;
+        # actual standard-user identity, profile and proof guards are separate.
+        & $block
         $Published=$true;$FirstVersion='2026.12.28.2';$FirstSource='b32b7c1bc2d9e2c480c648de003afd355829b31d';& $block
         $Manual283Review=$true;try{& $block;throw 'Unexpected mixed manual/comparator admission'}catch{if($_.Exception.Message -cne 'Wrong exact Core splash comparison reviewer.'){throw}};$Manual283Review=$false
-        $env:GITHUB_RUN_ATTEMPT='2';try{& $block;throw 'Unexpected rerun admission'}catch{if($_.Exception.Message -cne 'Wrong exact Core splash comparison reviewer.'){throw}}
-        $env:GITHUB_RUN_ATTEMPT='1';$Published=$false;try{& $block;throw 'Unexpected baseline mode admission'}catch{if($_.Exception.Message -cne 'Wrong exact Core splash comparison reviewer.'){throw}}
+        if($isSupervisor){
+            $env:GITHUB_RUN_ATTEMPT='2';try{& $block;throw 'Unexpected rerun admission'}catch{if($_.Exception.Message -cne 'Wrong exact Core splash comparison reviewer.'){throw}}
+            $env:GITHUB_RUN_ATTEMPT='1'
+        }
+        $Published=$false;try{& $block;throw 'Unexpected baseline mode admission'}catch{if($_.Exception.Message -cne 'Wrong exact Core splash comparison reviewer.'){throw}}
+        # An injected environment cannot grant authority to wrong child source.
+        $env:GITHUB_ACTOR='fabjoncela';$env:GITHUB_TRIGGERING_ACTOR='fabjoncela';$env:GITHUB_RUN_ATTEMPT='1'
+        $Published=$true;$FirstSource='0'*40;try{& $block;throw 'Unexpected wrong source admission'}catch{if($_.Exception.Message -cne 'Wrong exact Core splash comparison reviewer.'){throw}}
     }finally{foreach($k in $save.Keys){[Environment]::SetEnvironmentVariable($k,$save[$k],'Process')}}
 }
-'PASS: exact source guards admit only approved source and role in inert fixtures, with owner/attempt refusal.'
+'PASS: exact supervisor owner/attempt guards and clean-environment alternate-credential child role guards, without account or proof actions.'
 'PASS: splash comparison uses first exact measured launch then two repeats; no premeasurement window in its branch (source fixture only).'
 'PASS: exact independent and matched startup hosted workflow, owner, version, scenario and source refusals before any file or account work.'
 
