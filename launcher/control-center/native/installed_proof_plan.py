@@ -27,6 +27,10 @@ ADAPTER = NATIVE + "NativeInstalled271Adapter.ps1"
 RECEIPT = ROOT + "CafeCenterInstalled271ReceiptReview.psm1"
 SELECTION = ROOT + "CafeCenterIndependentActiveSelectionReview.psm1"
 ACTIVE_CAPABILITY = "InstalledActiveSelectionProofOnlyV1"
+STATUS_CAPABILITY = "InstalledStatusOnlySelectionV1"
+STATUS_COMPANION = "2e6be2c98435872e89a9f9bcbb258faaf98aa0f697138b8bfdbdf8f732060e20"
+STATUS_BYTES = 113793
+STATUS_PROOF = "proof/SelectedStatusOnly/control-center-proof.jsonl"
 HOST = NATIVE + "NativeInstalled271Capture.cs"
 MANIFEST = NATIVE + "installed-proof-271.review.json"
 PROOF_PREFIX = "proof/HomeRuntime271/"
@@ -83,10 +87,14 @@ def validate_plan(raw: bytes, approved_sha256: str) -> dict:
     value = json.loads(raw.decode("ascii"))
     if raw != canonical(value):
         raise ValueError("noncanonical plan bytes")
-    key_order(value, ("schema", "capability", "repository", "workflow", "controller", "runtime"))
+    if type(value) is not dict:
+        raise ValueError("unexpected plan")
+    status = value.get("capability") == STATUS_CAPABILITY
+    keys = ("schema", "capability", "repository", "workflow", "controller", "runtime")
+    key_order(value, keys + (("selectedCompanion",) if status else ()))
     if type(value["schema"]) is not int or value["schema"] != 1 or (
         value["repository"], value["workflow"]
-    ) != (REPO, WORKFLOW) or value["capability"] not in ("InstalledProofOnlyV1", ACTIVE_CAPABILITY):
+    ) != (REPO, WORKFLOW) or value["capability"] not in ("InstalledProofOnlyV1", ACTIVE_CAPABILITY, STATUS_CAPABILITY):
         raise ValueError("wrong installed-only plan capability")
     ctrl = value["controller"]
     key_order(ctrl, ("version", "sourceSha", "exeSha256", "proofSha256"))
@@ -113,6 +121,22 @@ def validate_plan(raw: bytes, approved_sha256: str) -> dict:
         if aid in seen:
             raise ValueError("duplicate asset id")
         seen.add(aid)
+    if status:
+        selected = value["selectedCompanion"]
+        key_order(selected, ("version", "sourceSha", "tagObjectSha", "runId", "artifactId", "archiveBytes", "archiveSha256", "companionBytes", "companionSha256", "proofBytes", "proofSha256"))
+        version(selected["version"])
+        if selected["version"] == current["version"]:
+            raise ValueError("selected companion requires a distinct Home version tag")
+        for name in ("sourceSha", "tagObjectSha"):
+            hexvalue(selected[name], 40)
+        for name in ("archiveSha256", "proofSha256"):
+            hexvalue(selected[name], 64)
+        for name in ("runId", "artifactId"):
+            number(selected[name])
+        number(selected["archiveBytes"], 4 * 1024 * 1024)
+        number(selected["proofBytes"], 4 * 1024 * 1024)
+        if number(selected["companionBytes"], 128 * 1024) != STATUS_BYTES or selected["companionSha256"] != STATUS_COMPANION:
+            raise ValueError("selected status-only companion must match exact reviewed subject")
     return value
 
 
@@ -171,7 +195,8 @@ def generate(repo: Path, plan: dict) -> dict[str, bytes]:
     render = lambda s: substitution.sub(lambda m: replacement[m.group(0)], s)
     adapter = render(source_bytes(repo, ADAPTER).decode("utf-8")).encode("utf-8")
     receipt = render(source_bytes(repo, RECEIPT).decode("utf-8")).encode("utf-8")
-    active = plan["capability"] == ACTIVE_CAPABILITY
+    status = plan["capability"] == STATUS_CAPABILITY
+    active = plan["capability"] in (ACTIVE_CAPABILITY, STATUS_CAPABILITY)
     if active:
         def exact_replace(text: str, old: str, new: str) -> str:
             if text.count(old) != 1:
@@ -197,6 +222,48 @@ def generate(repo: Path, plan: dict) -> dict[str, bytes]:
         text = exact_replace(text, '"status":"InstalledProofOnlyV1"', '"status":"InstalledActiveSelectionProofOnlyV1"')
         text = exact_replace(text, '","observedUtcTicks":[1-9][0-9]{17}', '","nativeStatus":"(?:Unknown|HomeRuntimeVerified)","observedUtcTicks":[1-9][0-9]{17}')
         text = exact_replace(text, "'ScopeFence','ScopeRecheck','Projection'", "'ScopeFence','ScopeRecheck','Projection','SelectionProof'")
+        if status:
+            selected = plan["selectedCompanion"]
+            text = exact_replace(text, "$Independent20ProofPath=Join-Path $bundleRoot 'proof/Independent20/control-center-proof.jsonl'", "$SelectedStatusOnlyProofPath=Join-Path $bundleRoot '" + STATUS_PROOF + "'")
+            text = exact_replace(text, "$new=[ordered]@{family='ControlCenter';version='2026.12.24.20';source='0795b7cd9282787942d2544cf980adb0000d6f00';companion=$old.companion;proof='de2f417b89e373a6c4546c36b9f431b210edfd5351caa1ea30379d87a5eb1c3d'}", "$new=[ordered]@{family='Home';version='%s';source='%s';companion='%s';proof='%s'}" % (selected["version"], selected["sourceSha"], STATUS_COMPANION, selected["proofSha256"]))
+            text = exact_replace(text, "$null=Hold-Exact $Independent20ProofPath 'control-center-proof.jsonl' 4MB $new.proof", "$null=Hold-Exact $SelectedStatusOnlyProofPath 'control-center-proof.jsonl' 4MB $new.proof")
+            text = exact_replace(text, "$owned=& $install {param($r,$p) Open-CenterBindingSelection $r $p} $root $paths.Programs", """$owned=& $install {
+        param($r,$p,$expected)
+        # Separate read-only selected slot lookup. Canonical installer pin
+        # and its normal binding path are never altered or temporarily set.
+        $directory=Join-Path $r 'ControlCenter'
+        Assert-CenterInstallPath $r $true
+        Assert-CenterInstallPath $p $true
+        Assert-CenterInstallPath $directory $true
+        $slot=Get-CenterVersionTarget $directory $expected
+        Assert-CenterInstallPath $slot $false
+        $link=Join-Path $p 'Cafe Control Center.lnk'
+        Assert-CenterInstallPath $link $false
+        $file=$null;$linkFile=$null;$shell=$null;$keep=$false
+        try{
+            $file=[IO.FileStream]::new($slot,'Open','Read','Read')
+            $bytes=Read-CenterInstallHeld $file
+            if((Get-CenterInstallDigest $bytes) -cne $expected){throw 'Selected status-only companion digest mismatch.'}
+            $linkFile=[IO.FileStream]::new($link,'Open','Read','Read')
+            $powershell=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\\v1.0\\powershell.exe'
+            $shell=New-Object -ComObject WScript.Shell
+            if(-not (Test-CenterShortcut $shell $link $powershell (New-CenterShortcutArguments $slot $expected) $directory)){throw 'Selected status-only shortcut mismatch.'}
+            $keep=$true
+            return @{Path=$slot;Bytes=$bytes;Held=$file;LinkHeld=$linkFile}
+        }finally{
+            if(-not $keep){foreach($h in @($file,$linkFile)){if($h){$h.Dispose()}}}
+            if($shell -and [Runtime.InteropServices.Marshal]::IsComObject($shell)){[void][Runtime.InteropServices.Marshal]::ReleaseComObject($shell)}
+        }
+    } $root $paths.Programs $new.companion""")
+            text = exact_replace(text, "$linkDigest=DigestHeld $owned.LinkHeld", "$linkDigest=DigestHeld $owned.LinkHeld\n    $previous=Join-Path $center ('Slots\\'+$old.companion+'\\CafeControlCenter.ps1')\n    $null=Hold-Exact $previous 'CafeControlCenter.ps1' 128KB $old.companion")
+            text = exact_replace(text, "id=$old;path=$owned.Path;bundle=$SelectedHome19ProofPath", "id=$old;path=$previous;bundle=$SelectedHome19ProofPath")
+            start = text.index("    $verify=Test-CafeCenterIndependentReleaseProof ")
+            end = text.index("    $stage='ControllerProof'", start)
+            text = text[:start] + """    $verified=& $install {param($i,$p,$b,$v,$r,$vh,$rh) ,(Read-CenterVerifiedAsset Home $i.version $i.source $p $b $v $r $vh $rh $i.companion)} $new $owned.Path $SelectedStatusOnlyProofPath $verifier $trustedRoot $verifierPin $rootPin
+    if((DigestBytes $verified) -cne $new.companion){throw 'Exact selected status-only companion proof rejected.'}
+""" + text[end:]
+            text = exact_replace(text, "        return $result\n    }finally", "        return $result.Replace('InstalledActiveSelectionProofOnlyV1','InstalledStatusOnlySelectionV1')\n    }finally")
+            text = exact_replace(text, '"status":"InstalledActiveSelectionProofOnlyV1"', '"status":"InstalledStatusOnlySelectionV1"')
         adapter = text.encode("utf-8")
     new_rows = []
     proof_rows = {PROOF_PREFIX + a["name"]: a for a in current["assets"]}
@@ -215,7 +282,10 @@ def generate(repo: Path, plan: dict) -> dict[str, bytes]:
         if selection != selection.replace(b"\r\n", b"\n"):
             raise ValueError("active selection resource must be exact LF")
         new_rows.append((SELECTION, str(len(selection)), digest(selection)))
-        old_manifest["capability"] = ACTIVE_CAPABILITY
+        old_manifest["capability"] = plan["capability"]
+    if status:
+        new_rows.append((STATUS_PROOF, str(selected["proofBytes"]), selected["proofSha256"]))
+        old_manifest["selectedCompanion"] = selected
     old_manifest.update(
         runtimeVersion=current["version"],
         runtimeRef="refs/tags/cafe-github-home-v" + current["version"],
@@ -226,6 +296,8 @@ def generate(repo: Path, plan: dict) -> dict[str, bytes]:
         agentSha256=current["agentSha256"], launcherSha256=current["launcherSha256"],
         hostClosureSha256=closure(new_rows),
     )
+    # Native wrapper requires the closure field to be last.
+    old_manifest["hostClosureSha256"] = old_manifest.pop("hostClosureSha256")
     manifest = canonical(old_manifest)
     new_rows.append((MANIFEST, str(len(manifest)), digest(manifest)))
     body = "\n".join('            new [] {"%s", "%s", "%s"},' % row for row in new_rows)
@@ -254,6 +326,9 @@ def generate(repo: Path, plan: dict) -> dict[str, bytes]:
         outside_after = exact_replace(outside_after, 'using (var child=Process.Start(info)) {', 'if(!bundleFence.Matches()) return 72;\n                    using (var child=Process.Start(info)) {')
         outside_after = exact_replace(outside_after, 'string response=new string(buffer,0,count);', 'if(!bundleFence.Matches()) return 72;\n                        string response=new string(buffer,0,count);')
         outside_after = exact_replace(outside_after, 'env.Clear();', 'env.Clear();\n                    env["CAFE_CENTER_SELECTION_NATIVE_PATH"]=assembly.Location;\n                    env["CAFE_CENTER_SELECTION_NATIVE_SHA256"]=selectedSha;')
+    if status:
+        outside_after = exact_replace(outside_after, '--verify-installed-selection', '--verify-installed-status-only-selection')
+        outside_after = exact_replace(outside_after, 'InstalledActiveSelectionProofOnlyV1', STATUS_CAPABILITY)
     host = (outside_before + match[1] + body + match[2] + outside_after).encode("utf-8")
     return {ADAPTER: adapter, RECEIPT: receipt, HOST: host, MANIFEST: manifest}
 

@@ -1,6 +1,8 @@
 """Offline source-only generation fixtures; no proof or owner admission."""
 import copy
 import json
+import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -112,6 +114,61 @@ class PlanReview(unittest.TestCase):
             self.assertIn(b'HomeRuntimeVerified', first[p.HOST])
             self.assertLess(first[p.ADAPTER].index(b'$receipt=Read-CafeCenterFixedHomeStatusProcess'), first[p.ADAPTER].index(b'$fences=Open-Installed271ReadOnlyFences'))
             self.assertNotIn(b'Invoke-CafeCenterBoundHomeAction', first[p.ADAPTER])
+
+    def test_new_status_only_selected_plan_generation(self):
+        # Structural test coordinates only. No artifact or policy is generated.
+        value = copy.deepcopy(SUCCESSOR)
+        value["capability"] = p.STATUS_CAPABILITY
+        value["selectedCompanion"] = {
+            "version": "2026.12.28.99", "sourceSha": "1"*40, "tagObjectSha": "2"*40,
+            "runId": 111, "artifactId": 222, "archiveBytes": 50000, "archiveSha256": "3"*64,
+            "companionBytes": p.STATUS_BYTES, "companionSha256": p.STATUS_COMPANION,
+            "proofBytes": 12000, "proofSha256": "4"*64,
+        }
+        result = p.generate(REPO, self.approved(value))
+        self.assertEqual(result, p.generate(REPO, self.approved(value)))
+        manifest = json.loads(result[p.MANIFEST])
+        self.assertEqual(manifest["capability"], p.STATUS_CAPABILITY)
+        self.assertEqual(manifest["selectedCompanion"], value["selectedCompanion"])
+        self.assertEqual(tuple(manifest)[-1], "hostClosureSha256")
+        self.assertFalse(manifest["controlsEnabled"])
+        self.assertEqual(manifest["operationAuthority"], "None")
+        rows = p.ROW.findall(result[p.HOST].decode())
+        self.assertEqual(len(rows), 21)
+        self.assertIn((p.STATUS_PROOF, "12000", "4"*64), rows)
+        self.assertEqual(p.closure([r for r in rows if r[0] != p.MANIFEST]), manifest["hostClosureSha256"])
+        self.assertIn(b'--verify-installed-status-only-selection',result[p.HOST])
+        self.assertNotIn(b'"--verify-installed-selection"',result[p.HOST])
+        self.assertIn(p.STATUS_COMPANION.encode(), result[p.ADAPTER])
+        self.assertIn(b'id=$old;path=$previous', result[p.ADAPTER])
+        self.assertIn(b'Get-CenterVersionTarget $directory $expected', result[p.ADAPTER])
+        self.assertNotIn(b'Open-CenterBindingSelection $r $p', result[p.ADAPTER])
+        self.assertNotIn(b'$script:ExpectedCompanion=', result[p.ADAPTER])
+        self.assertIn(b'Read-CenterVerifiedAsset Home $i.version', result[p.ADAPTER])
+        self.assertNotIn(b'Test-CafeCenterIndependentReleaseProof -Version', result[p.ADAPTER])
+        if os.name == "nt":
+            # Parse and compile source as a nonexecuted library only. No
+            # materialized proof, resources, policy or executable host.
+            native = REPO / p.NATIVE
+            win = Path(os.environ["SystemRoot"])
+            with tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                adapter = base / "adapter.ps1"; adapter.write_bytes(result[p.ADAPTER])
+                host = base / "host.cs"; host.write_bytes(result[p.HOST])
+                env = os.environ.copy(); env["CAFE_SOURCE_PARSE"] = str(adapter)
+                subprocess.run([str(win / "System32/WindowsPowerShell/v1.0/powershell.exe"), "-NoProfile", "-NonInteractive", "-Command",
+                    "$t=$null;$e=$null;$null=[Management.Automation.Language.Parser]::ParseFile($env:CAFE_SOURCE_PARSE,[ref]$t,[ref]$e);if($e.Count){$e|Out-String|Write-Error;exit 1}"], env=env, check=True, timeout=20)
+                subprocess.run([str(win / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"), "/nologo", "/target:library", "/platform:x64",
+                    "/out:" + str(base / "source-only.dll"), str(host)] +
+                    [str(native / name) for name in ("FirstAdoptionPlan.cs", "ReviewResourceClosure.cs", "HeldReviewResources.cs", "InstalledSelectionPathFence.cs")],
+                    check=True, timeout=20)
+        for key, wrong in (("companionBytes", 89357), ("companionSha256", "362244c3f5ee7b4d4c5432bdcb377d335bbcbd05e4de36e88e06fefdc2fb16be"), ("runId", True), ("proofSha256", "bad"), ("version", "2026.12.24.19"), ("version", value["runtime"]["version"])):
+            bad = copy.deepcopy(value); bad["selectedCompanion"][key] = wrong
+            with self.assertRaises(ValueError): self.approved(bad)
+        bad = copy.deepcopy(value); bad["capability"] = p.ACTIVE_CAPABILITY
+        with self.assertRaises(ValueError): self.approved(bad)
+        bad = copy.deepcopy(value); del bad["selectedCompanion"]
+        with self.assertRaises(ValueError): self.approved(bad)
 
     def test_no_malformed_plan_or_self_report(self):
         for mut in (

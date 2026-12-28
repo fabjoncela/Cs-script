@@ -67,14 +67,68 @@ try{
     }
 }finally{$z.Dispose()}
 
+# Distinct selected-companion capability; exact genuine hosted artifact only.
+# No selected companion is accepted from a local installation or generated fixture.
+function Confirm-ReviewedTag([string]$Tag,[string]$ObjectSha,[string]$Source,[bool]$AllowDirect){
+    $ref=Read-Api "git/ref/tags/$Tag"
+    if($ref.ref -cne ('refs/tags/'+$Tag) -or $ref.object.sha -cne $ObjectSha){throw 'Approved tag identity differs.'}
+    if($ref.object.type -ceq 'commit' -and $AllowDirect -and $ObjectSha -ceq $Source){return}
+    if($ref.object.type -cne 'tag'){throw 'Approved annotated tag required.'}
+    $obj=Read-Api ('git/tags/'+$ObjectSha)
+    if($obj.sha -cne $ObjectSha -or $obj.tag -cne $Tag -or $obj.object.type -cne 'commit' -or $obj.object.sha -cne $Source){throw 'Approved one-hop tag source differs.'}
+}
+if($plan.capability -ceq 'InstalledStatusOnlySelectionV1'){
+    $pin=$plan.selectedCompanion
+    $centerTag='cafe-github-home-v'+$pin.version
+    Confirm-ReviewedTag $centerTag $pin.tagObjectSha $pin.sourceSha $true
+    $centerRun=Read-Api ('actions/runs/'+$pin.runId)
+    $centerArtifact=Read-Api ('actions/artifacts/'+$pin.artifactId)
+    $artifactName='cafe-control-center-status-only-review-not-installed'
+    $listed=Read-Api ('actions/runs/'+$pin.runId+'/artifacts?per_page=100')
+    $match=@($listed.artifacts|Where-Object name -CEQ $artifactName)
+    if($centerRun.id -ne $pin.runId -or $centerRun.run_attempt -ne 1 -or $centerRun.event -cne 'workflow_dispatch' -or
+       $centerRun.actor.login -cne 'fabjoncela' -or $centerRun.triggering_actor.login -cne 'fabjoncela' -or $centerRun.status -cne 'completed' -or $centerRun.conclusion -cne 'success' -or
+       $centerRun.head_branch -cne $centerTag -or $centerRun.head_sha -cne $pin.sourceSha -or
+       $centerRun.display_title -cne ('Center status-only review '+$centerTag) -or
+       $centerRun.path -cnotin @('.github/workflows/cafe-managed-github-release.yml',('.github/workflows/cafe-managed-github-release.yml@refs/tags/'+$centerTag)) -or
+       $centerRun.repository.full_name -cne $repo -or $centerRun.head_repository.full_name -cne $repo -or
+       $centerArtifact.id -ne $pin.artifactId -or $centerArtifact.name -cne $artifactName -or $centerArtifact.expired -isnot [bool] -or $centerArtifact.expired -or
+       $centerArtifact.size_in_bytes -ne $pin.archiveBytes -or $centerArtifact.digest -cne ('sha256:'+$pin.archiveSha256) -or
+       $centerArtifact.workflow_run.id -ne $pin.runId -or $centerArtifact.workflow_run.head_sha -cne $pin.sourceSha -or $centerArtifact.workflow_run.head_branch -cne $centerTag -or
+       $centerArtifact.workflow_run.repository_id -ne $centerRun.repository.id -or $centerArtifact.workflow_run.head_repository_id -ne $centerRun.head_repository.id -or
+       $listed.total_count -ne 1 -or $match.Count -ne 1 -or $match[0].id -ne $pin.artifactId){throw 'Exact selected status-only build/artifact metadata mismatch.'}
+    $jobs=Read-Api ('actions/runs/'+$pin.runId+'/jobs?per_page=100')
+    if($jobs.total_count -ne 5){throw 'Unexpected selected status-only build job inventory.'}
+    foreach($name in 'fixtures','center-status-only-candidate','candidate','continue-routine','publish-home'){
+        $expected=if($name -cin @('fixtures','center-status-only-candidate')){'success'}else{'skipped'}
+        $j=@($jobs.jobs|Where-Object name -ceq $name)
+        if($j.Count -ne 1 -or $j[0].run_attempt -ne 1 -or $j[0].conclusion -cne $expected){throw 'Selected status-only build job evidence differs.'}
+    }
+    $archive=Join-Path $folder 'selected-status-only.zip'
+    & $gh api --hostname github.com ("repos/$repo/actions/artifacts/"+$pin.artifactId+'/zip') > $archive
+    if($LASTEXITCODE -or (Get-Item -LiteralPath $archive).Length -ne $pin.archiveBytes -or (Get-FileHash -LiteralPath $archive).Hash.ToLowerInvariant() -cne $pin.archiveSha256){throw 'Exact status-only archive mismatch.'}
+    $out=Join-Path $folder 'selected-status-only';$null=[IO.Directory]::CreateDirectory($out)
+    $entries=@{'CafeControlCenter.ps1'=@($pin.companionBytes,$pin.companionSha256);'control-center-proof.jsonl'=@($pin.proofBytes,$pin.proofSha256)}
+    $z=[IO.Compression.ZipFile]::OpenRead($archive)
+    try{
+        if($z.Entries.Count -ne 2){throw 'Unexpected status-only archive inventory.'}
+        foreach($name in $entries.Keys){
+            $e=@($z.Entries|Where-Object FullName -ceq $name)
+            if($e.Count -ne 1 -or $e[0].Length -ne $entries[$name][0]){throw 'Unexpected status-only entry.'}
+            $path=Join-Path $out $name
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($e[0],$path,$false)
+            if((Get-FileHash -LiteralPath $path).Hash.ToLowerInvariant() -cne $entries[$name][1]){throw 'Status-only entry hash mismatch.'}
+        }
+    }finally{$z.Dispose()}
+    Confirm-ReviewedTag $centerTag $pin.tagObjectSha $pin.sourceSha $true
+}
+
 # Exact immutable, separately released runtime from the approved plan. Never
 # resolve Latest or derive the runtime version from the retained controller.
 $runtimeVersion=$plan.runtime.version;$runtimeSource=$plan.runtime.sourceSha
 $runtimeTag='cafe-github-home-v'+$runtimeVersion
 $release=Read-Api "releases/tags/$runtimeTag";$runtimeRef=Read-Api "git/ref/tags/$runtimeTag"
-if($runtimeRef.ref -cne ('refs/tags/'+$runtimeTag) -or $runtimeRef.object.type -cne 'tag' -or $runtimeRef.object.sha -cne $plan.runtime.tagObjectSha){throw 'Exact annotated runtime tag required.'}
-$tagObject=Read-Api ('git/tags/'+$plan.runtime.tagObjectSha)
-if($tagObject.sha -cne $plan.runtime.tagObjectSha -or $tagObject.tag -cne $runtimeTag -or $tagObject.object.type -cne 'commit' -or $tagObject.object.sha -cne $runtimeSource){throw 'Exact one-hop runtime tag/source required.'}
+Confirm-ReviewedTag $runtimeTag $plan.runtime.tagObjectSha $runtimeSource ($plan.capability -ceq 'InstalledStatusOnlySelectionV1')
 if($release.id -ne $plan.runtime.releaseId -or $release.tag_name -cne $runtimeTag -or $release.immutable -isnot [bool] -or -not $release.immutable -or $release.draft -isnot [bool] -or $release.draft -or
    $release.prerelease -isnot [bool] -or -not $release.prerelease -or -not $release.published_at -or @($release.assets).Count -ne 3){throw 'Exact immutable approved runtime required.'}
 $runtime=Join-Path $folder 'runtimeApproved';$null=[IO.Directory]::CreateDirectory($runtime)
@@ -89,6 +143,6 @@ foreach($pin in $plan.runtime.assets){
 }
 # Recheck immutable public selection/identity after exact downloads.
 $again=Read-Api "releases/tags/$runtimeTag";$refAgain=Read-Api "git/ref/tags/$runtimeTag"
-if($again.id -ne $release.id -or $again.immutable -isnot [bool] -or -not $again.immutable -or $again.draft -or $again.prerelease -isnot [bool] -or -not $again.prerelease -or -not $again.published_at -or @($again.assets).Count -ne 3 -or $refAgain.ref -cne $runtimeRef.ref -or $refAgain.object.type -cne 'tag' -or $refAgain.object.sha -cne $plan.runtime.tagObjectSha){throw 'Approved runtime changed during preparation.'}
+if($again.id -ne $release.id -or $again.immutable -isnot [bool] -or -not $again.immutable -or $again.draft -or $again.prerelease -isnot [bool] -or -not $again.prerelease -or -not $again.published_at -or @($again.assets).Count -ne 3 -or $refAgain.ref -cne $runtimeRef.ref -or $refAgain.object.type -cne $runtimeRef.object.type -or $refAgain.object.sha -cne $plan.runtime.tagObjectSha){throw 'Approved runtime changed during preparation.'}
 foreach($pin in $plan.runtime.assets){$same=@($again.assets|Where-Object name -ceq $pin.name);if($same.Count -ne 1 -or $same[0].id -ne $pin.id -or $same[0].size -ne $pin.bytes -or $same[0].state -cne 'uploaded' -or $same[0].digest -cne ('sha256:'+$pin.sha256)){throw 'Approved runtime inventory changed.'}}
 'PASS: exact historical proof inputs, retained .26.6 controller artifact and approved immutable Home runtime prepared; no host or installation.'

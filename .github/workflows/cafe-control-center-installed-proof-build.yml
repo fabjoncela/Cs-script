@@ -21,7 +21,7 @@ on:
         required: true
         type: string
       approved_plan:
-        description: Exact canonical reviewed immutable runtime plan JSON
+        description: Exact canonical reviewed immutable runtime and optional selected-status-only companion plan JSON
         required: true
         type: string
       approved_plan_sha256:
