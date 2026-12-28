@@ -2574,6 +2574,42 @@ function Invoke-HomeAgentWork($State,$Wake,$Managed) {
     }
 }
 
+function Get-HomeCafeUpdateDisplay($Witness,$Record,[long]$Now,[long]$Elapsed,[bool]$Busy,[string]$OpenAvailability='') {
+    # Display-only in-memory witness from this tray's successful exact trial.
+    # Neither a normal startup nor a stale AgentStatus can manufacture one.
+    if($Witness -isnot [hashtable] -or $Record -isnot [hashtable] -or
+       $Witness['ConfirmedAt'] -isnot [long] -or $Witness.ConfirmedAt -le 0 -or
+       $Witness['Build'] -isnot [string] -or $Witness.Build -cnotmatch '\A[a-f0-9]{12}\z' -or $Record['packageBuild'] -cne $Witness.Build -or
+       $Elapsed -lt 0 -or $Elapsed -ge 300000 -or $Now -lt $Witness.ConfirmedAt){return}
+    $fresh=Get-HomeAgentConnectionFreshness $Record $Now
+    if(-not $fresh.Local -or -not $fresh.Dashboard -or $Record.lastPoll -lt $Witness.ConfirmedAt -or
+       $Record.connection -cne 'online' -or $Record.ready -ne $true -or $Record.paused -eq $true -or
+       $Record.advancedBusy -eq $true -or $Busy){
+        return @{Text='Cafe update confirmed; waiting for readiness';Color='DarkGoldenrod'}
+    }
+    if($OpenAvailability -ceq 'available'){
+        return @{Text='Cafe update complete; safe to open';Color='DarkGreen'}
+    }
+    if($OpenAvailability){return @{Text='Cafe updated; Open Cafe unavailable';Color='DarkGoldenrod'}}
+    return @{Text='Cafe update complete; Agent ready';Color='DarkGreen'}
+}
+function Update-HomeCafeUpdateTrayLabel($View,$Tick,$State,$Record,[long]$Now,[string]$OpenAvailability='') {
+    if(-not $View['CafeUpdate']){return}
+    $display=$null
+    if($Tick['CafeUpdateWitness'] -and $Tick['CafeUpdateClock'] -and -not $State.Quitting){
+        $busy=[bool](-not $State.Ready -or $State.Paused -or $State.ManagedInFlight -or $State.AdvancedBusy -or
+            $State.LocalSettingsBusy -or $State.LocalCenterBusy -or $State.LocalTrayActivityDepth -or $State.CenterRequest -or
+            $State.CenterChecking -or $State.CenterReceipt -or $State.CenterRestart)
+        $display=Get-HomeCafeUpdateDisplay $Tick.CafeUpdateWitness $Record $Now $Tick.CafeUpdateClock.ElapsedMilliseconds $busy $OpenAvailability
+    }
+    $View.CafeUpdate.Visible=[bool]$display
+    if($display){
+        $View.CafeUpdate.Text=$display.Text
+        $View.CafeUpdate.ForeColor=[Drawing.Color]::FromName($display.Color)
+        return $display.Text
+    }
+}
+
 function Update-HomeRemoteTrayStatus($View,$State,[long]$Started,$Tick,$Managed) {
     $now=[DateTime]::UtcNow.Ticks
     $record=@{version=1;pid=$PID;started=$Started;updated=$now;lastPoll=[long]$State.LastPoll
@@ -2585,7 +2621,13 @@ function Update-HomeRemoteTrayStatus($View,$State,[long]$Started,$Tick,$Managed)
     $View.Status.Text=$text
     $View.Pause.Text=if($State.Paused){'Resume'}else{'Pause'}
     # NotifyIcon tooltips on .NET Framework are limited to 63 characters.
-    $tooltip="Cafe Home Agent: "+$text
+    $updateText=$null
+    if($View['CafeUpdate']){
+        $Tick.CafeUpdateRecord=$record
+        if($text -ceq 'Controller stopped; new actions blocked'){$View.CafeUpdate.Visible=$false}
+        else{$updateText=Update-HomeCafeUpdateTrayLabel $View $Tick $State $record $now}
+    }
+    $tooltip="Cafe Home Agent: "+$(if($updateText){$updateText}else{$text})
     $View.Icon.Text=$tooltip.Substring(0,[Math]::Min(63,$tooltip.Length))
     if($text -ne $Tick.LastText -or $wakeKey -ne $Tick.LastWakeKey -or ($now-$Tick.LastWrite) -ge [TimeSpan]::FromSeconds(3).Ticks){
         Write-HomeAgentSnapshot $record
@@ -3365,6 +3407,12 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
         }
         $trayStatusItem=$menu.Items.Add('Agent starting')
         $trayStatusItem.Enabled=$false
+        # A noninteractive status label, not a new command. Its color and
+        # caption are both descriptive; chronological authority stays with
+        # the existing verified controller and normal Open Cafe route.
+        $cafeUpdateItem=[Windows.Forms.ToolStripLabel]::new()
+        $cafeUpdateItem.Visible=$false
+        [void]$menu.Items.Add($cafeUpdateItem)
         $openCafeItem=$menu.Items.Add('Open Cafe')
         $openCafeItem.Enabled=$false
         $pause=$menu.Items.Add('Pause')
@@ -3396,7 +3444,7 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
         }
         # Modal Settings pumps tray timers, so retain exact controls instead of
         # resolving generic names such as $label through the nested callback's scope.
-        $trayView=@{Status=$trayStatusItem;Pause=$pause;Icon=$tray}
+        $trayView=@{Status=$trayStatusItem;Pause=$pause;Icon=$tray;CafeUpdate=$cafeUpdateItem}
         $refresh={ Update-HomeRemoteTrayStatus $trayView $state $started $tick $Managed }
         $pause.Add_Click({
             $state.Paused=-not $state.Paused
@@ -3433,6 +3481,12 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
         })
         $menu.Add_Opening({
             $availability=Get-HomeTrayOpenCafeAvailability $Managed $state $settingsItem.Enabled
+            # Only the existing fresh Open Cafe availability check can add
+            # 'safe to open'; never broaden the command's own rechecks.
+            if($tick['CafeUpdateRecord']){
+                if($Managed -and $Managed['ParentExitObservation'] -and (Test-HomeObservedParentExit $Managed)){$cafeUpdateItem.Visible=$false}
+                else{$null=Update-HomeCafeUpdateTrayLabel $trayView $tick $state $tick.CafeUpdateRecord ([DateTime]::UtcNow.Ticks) $availability}
+            }
             $openCafeItem.Enabled=($availability -ceq 'available')
             $openCafeItem.Text=switch -CaseSensitive ($availability){
                 'available' {'Open Cafe'}
@@ -3588,9 +3642,18 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
         # Acquire the normal live agent mutexes and build the tray first,
         # then require a fresh paired maintenance poll from this same process.
         if($Managed -and $Managed['ParentExitObservation'] -and (Test-HomeObservedParentExit $Managed)){return 'VerifiedTrayClosed'}
+        # Ordinary startup also returns true from Confirm. Remember only
+        # the presence of an actual Home runtime trial on this held boot.
+        $cafeRuntimeTrial=($Managed -and $Managed['GitHubStartupOnly'] -and
+            $Managed.GitHubBoot.PSObject.Properties['UpdateTrial'] -and $Managed.GitHubBoot.UpdateTrial -and
+            (-not $Managed.GitHubBoot.PSObject.Properties['ControllerReview'] -or -not $Managed.GitHubBoot.ControllerReview))
         if(-not (Confirm-HomeGitHubTrayUpdate $Managed $agentPollIdentity)){
             if($Managed -and $Managed['ParentExitObservation'] -and (Test-HomeObservedParentExit $Managed)){return 'VerifiedTrayClosed'}
             return 'VerifiedTrayTrialFailed'
+        }
+        if($cafeRuntimeTrial -and $PackageHash -cmatch '\A[a-f0-9]{64}\z'){
+            $tick.CafeUpdateWitness=@{ConfirmedAt=[DateTime]::UtcNow.Ticks;Build=$PackageHash.Substring(0,12)}
+            $tick.CafeUpdateClock=[Diagnostics.Stopwatch]::StartNew()
         }
         $localQuitSignal=New-HomeLocalMaintenanceQuitSignal $Managed $sid $started
         $localPauseSignal=New-HomeLocalPauseResumeSignal $Managed $sid $started Pause
