@@ -97,9 +97,10 @@ exercise the current and previous independently attested Controller images
 against the current and previous independent immutable runtime proof packages.
 This gate must bind exact build/archive, source, tags and immutable asset bytes,
 not a version reported by the device. The hosted dual proof review now checks
-the actual 26.6 and 27.4 embedded resources against the actual 27.1, 27.3
-(closest prior), and 27.4 runtime proof packages, then tests the inert distinct
-display projection. The
+the actual 26.6 and 27.4 embedded resources against the immutable 27.4
+(closest prior) and 28.2 runtime proof packages, then tests the inert distinct
+display projection. The earlier 27.1/27.3/27.4 six-pair matrix passed run
+52304237230 and need not be repeated for this new runtime. The
 27.4 Controller is build-only, not installed. These tests are proof/ABI and
 projection compatibility, not a fabricated paired owner selection or live
 deployment. A genuine paired acceptance with the installed retained Controller

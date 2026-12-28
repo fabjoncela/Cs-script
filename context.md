@@ -970,8 +970,10 @@ runtime/Controller proof separately, and never grants live health or controls.
 Qualify current and previous exact retained Controller artifacts against current
 and previous immutable Home releases before claiming installed-version
 compatibility. Ordinary runtime features must not require a Controller rebuild.
-The hosted matrix includes Home 27.3 as the closest prior release and 27.1 as a
-historical reference. Hosted matrix proof/ABI/projection is not actual paired owner acceptance. See
+The earlier six-pair hosted matrix covered Home 27.1, 27.3 and 27.4.
+The next matrix targets immutable Home 28.2 and its closest prior 27.4
+against both retained Controllers; no repeated older-runtime pairs.
+Hosted matrix proof/ABI/projection is not actual paired owner acceptance. See
 launcher/control-center/native/INSTALLED-PROOF-BUILD-PLAN.md and the
 [exact Home 27.4 owner admission review](launcher/control-center/native/INSTALLED274-OWNER-ADMISSION-REVIEW.md).
 That review records the exact build-only candidate and its consumed, separately authorized one-time installed-only observation: Cafe/Agent 27.4 and retained Controller 26.6 verified, live health Unknown and controls disabled. It is not new invocation authority or production UI admission.

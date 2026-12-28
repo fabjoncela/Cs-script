@@ -46,13 +46,17 @@ try{
     # self-report, installed state or synthetic cryptographic proof.
     $runtimeRoot=Join-Path $root 'runtime';$null=[IO.Directory]::CreateDirectory($runtimeRoot)
     foreach($r in @(
-        @{Version='2026.12.27.1';Source='8f53b2a87694ecf1dbb0303f1e35a24d92ee56eb';Annotation='5693d1cd6ecc51aac64e9f2da775446400339c0c';Release=499672789;Ids=@(952838818,952838821,952838823);Sizes=@(382,310916,12070);Hashes=@('be4501b8788d0549b378e1ff278910228a39a461b037928c6b7743c13cdfe530','459ac1dc953704ec48164ef0016f37a68f35a18e24e4438265d744fe79b1b3b2','d17884e66acf05207263533dd8326c5bc1d301088ceadbc2c0b365de6503e1eb')},
-        @{Version='2026.12.27.3';Source='0b714a60df57955614bf17aba59e5b1bd0802832';Annotation='ba6c2ede7fdc3c06ccb67bc9cc54ee18666f1556';Release=499777651;Ids=@(953327679,953327683,953327680);Sizes=@(382,311764,11808);Hashes=@('4f6b715c22a87f8e30caad57a4681bc8cef73b848bc082bbe5e07296ccc9329c','6f8d1bc71742ecdacaf9f88b2bd0eba5baf142a85506296f2bed2e6e524a6422','c62508b8594e8325ebf7908c7e8a9a74d9ea8c3905bfbb3542a9a4decaf66c32')},
-        @{Version='2026.12.27.4';Source='07d9f528f5ab384edcfeda5dc78a70c07ceaf9f5';Annotation='31983eda157c4c97f4ef44d76cce5e46fd93d8e1';Release=499954128;Ids=@(954176143,954176141,954176140);Sizes=@(382,316278,11898);Hashes=@('481d8a831af658775eda3694d72323c6b5d59291d0db645f545809579b7b1d74','725ffe82430ff6b19b2f6b6ceabb7eb86dc9fb6e83f06380b49913eacc994398','93e28f71684831e2598d16a03d860ee8382c5b63bb276d789c8c228cf8f63276')})){
+        @{Version='2026.12.27.4';Source='07d9f528f5ab384edcfeda5dc78a70c07ceaf9f5';Annotation='31983eda157c4c97f4ef44d76cce5e46fd93d8e1';Release=499954128;Ids=@(954176143,954176141,954176140);Sizes=@(382,316278,11898);Hashes=@('481d8a831af658775eda3694d72323c6b5d59291d0db645f545809579b7b1d74','725ffe82430ff6b19b2f6b6ceabb7eb86dc9fb6e83f06380b49913eacc994398','93e28f71684831e2598d16a03d860ee8382c5b63bb276d789c8c228cf8f63276')},
+        @{Version='2026.12.28.2';Source='b32b7c1bc2d9e2c480c648de003afd355829b31d';Annotation='';Release=500954393;Ids=@(958805548,958805551,958805545);Sizes=@(382,317182,12023);Hashes=@('01803221a58110cfb64bdd780ae75d16b8a38ff3ad23c03ba97556eb74d5d481','c0a0c1b468e426d78cf31eefb1e14f50fb549c83199fb0d903e8624f6db9a3f0','208197205c3b3b27b61509ffe6be0a4f47aca8c52ba69143b92f750b5a8eef00')})){
         $name='cafe-github-home-v'+$r.Version
-        $release=Read-Api "releases/tags/$name";$ref=Read-Api "git/ref/tags/$name";$tag=Read-Api ('git/tags/'+$r.Annotation)
+        $release=Read-Api "releases/tags/$name";$ref=Read-Api "git/ref/tags/$name"
         if($release.id -ne $r.Release -or $release.tag_name -cne $name -or $release.immutable -isnot [bool] -or -not $release.immutable -or $release.draft -isnot [bool] -or $release.draft -or $release.prerelease -isnot [bool] -or -not $release.prerelease -or @($release.assets).Count -ne 3 -or
-           $ref.ref -cne ('refs/tags/'+$name) -or $ref.object.type -cne 'tag' -or $ref.object.sha -cne $r.Annotation -or $tag.tag -cne $name -or $tag.sha -cne $r.Annotation -or $tag.object.type -cne 'commit' -or $tag.object.sha -cne $r.Source){throw 'Exact mixed runtime release metadata unavailable.'}
+           $ref.ref -cne ('refs/tags/'+$name)){throw 'Exact mixed runtime release metadata unavailable.'}
+        if($r.Annotation){
+            if($ref.object.type -cne 'tag' -or $ref.object.sha -cne $r.Annotation){throw 'Exact mixed runtime annotation differs.'}
+            $tag=Read-Api ('git/tags/'+$r.Annotation)
+            if($tag.tag -cne $name -or $tag.sha -cne $r.Annotation -or $tag.object.type -cne 'commit' -or $tag.object.sha -cne $r.Source){throw 'Exact mixed runtime annotated source differs.'}
+        }elseif($ref.object.type -cne 'commit' -or $ref.object.sha -cne $r.Source){throw 'Exact mixed runtime direct source differs.'}
         $dir=Join-Path $runtimeRoot $r.Version;$null=[IO.Directory]::CreateDirectory($dir)
         $names=@('cafe-home-runtime.manifest.json','cafe-home-runtime.zip','runtime-proof.jsonl')
         for($i=0;$i -lt $names.Count;$i++){
