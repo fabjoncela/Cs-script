@@ -524,3 +524,10 @@ unchanged. The offline actual Home publisher fixture proves simultaneous
 native reads and proofs, rejects failed siblings and invalid command scope,
 and preserves the exact mutation ordering. Local read-only timing with the
 existing verified Home 28.5 subjects is not a hosted promotion.
+
+**Control Center historical proof acquisition acceleration (review source):**
+The [exact history preparation](launcher/control-center/INDEPENDENT-PROMOTION-REVIEW.md#parallel-read-only-acquisition-source-review-only)
+uses three disjoint, concurrent read-only archive workers with a closed
+all-success join before existing independent verifier/root and proof checks.
+No protected review or downstream build, cryptographic, enrollment, or
+publication gate is removed. Hosted timing and acceptance remain separate.

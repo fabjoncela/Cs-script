@@ -4,6 +4,7 @@ on:
     paths:
       - '.github/workflows/cafe-control-center-native-same-byte-acceptance.yml'
       - 'launcher/control-center/*SameBytes*'
+      - 'launcher/control-center/*HostedArchiveJoin*'
   workflow_dispatch:
     inputs:
       confirmation:
@@ -27,6 +28,9 @@ jobs:
       - name: Test hosted guard and fixture source only
         shell: powershell
         run: ./launcher/control-center/Test-CafeCenterHostedSameBytesSource.ps1
+      - name: Closed parallel archive result gate fixtures
+        shell: pwsh
+        run: ./launcher/control-center/Test-CafeCenterHostedArchiveJoin.ps1
   native-disposable-review:
     if: github.repository == 'fabjoncela/Cs-script' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.confirmation == 'DISPOSABLE-ONLY-NO-ACTIVATION'
     needs: source-review
