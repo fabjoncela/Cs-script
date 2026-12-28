@@ -106,3 +106,37 @@ acceptance. No installation or owner operation is included in this source
 review.
 
 Actual owner evidence: the process bootstrap preflight passed and the separate holder was staged, exact original .19 selection and protected scope unchanged. Two canonical Switch attempts stopped before native confirmation; the second recorded activity.lock sharing violation, no selection mutation. Only the bounded pre-operation wait above is newly reviewed; actual selection and observation are not yet verified.
+
+## Separate last-verified holder admission (review only)
+
+The actual last-verified build run 52371901993, artifact 18082880818,
+retained exact 29763-byte holder
+`981217abbd5a73ff688a1de8f3e91843ca56f43f986ef037e5e4eae35efabab1`,
+proof 11145 bytes
+`5ad9d46eca42828ff950ef2ff93b842a212925aa70d7db1b15bff43bfa3f4d6d`,
+independently verified official workflow main source
+`e9ec21e91af89806f794bdec2910613b127c1b90`. Six companion/host/plan/proof
+inputs stay unchanged; the original holder and original wrapper are exact
+and remain independently usable. The new distinct slot and its separate
+proof use the new digest; the only new entry is **Cafe Control Center -
+Last verified status.lnk**. Neither canonical Center shortcut nor original
+Verified status shortcut is overwritten.
+
+The separate exact attended public Install/Remove entrypoints use the same
+held input/path/slot/COM/native identity/no-replace checks. Owner must provide
+the already recorded original holder link identity/digest and protected
+scope digest, and exact canonical .28.3 plus existing original holder must
+remain verified before/after. Close the read-only holder window normally
+first; no Agent quit. Native ShouldProcess precedes the bounded existing
+activity acquisition, then existing install and desktop gates; no forced
+lock release or operation retry. New proof is checked before consent. A
+new rollback removes only the new exact original link by its returned native
+identity/digest, retaining all original/new slots and proofs. No canonical
+Switch, pairing, Controller, Agent, startup or control authority changes.
+
+Actual disposable two-holder fixture verified all genuine proof subjects,
+new distinct native COM link, crossed original/new rollback refusal, and
+new exact link removal with original link and canonical sentinel preserved.
+Genuine independent last-verified WinForms fixture exercises structural
+accepted/stale/failed refresh UI transitions, not actual native owner proof.
+No new holder installation or actual observation was performed.
