@@ -54,9 +54,14 @@ reads just that closed bundle and writes a fresh `cafe.review.bat` in a differen
 OS temp directory. It cannot overwrite the checked-in BAT or an installed path.
 The manifest records ordered exact names, byte lengths and SHA-256 digests of
 each part and the complete original. Extra, missing, re-ordered, modified,
-redirected, oversized, noncanonical CRLF or incorrectly segmented input fails
+redirected bundle root or file entry, oversized, NUL-containing, noncanonical
+CRLF or incorrectly segmented input fails
 closed. The separately run native parser witness proves all ten function
-boundaries are distinct top-level definitions. Hashes are accidental-drift
+boundaries are distinct top-level definitions and the exact literal lines match
+their AST extents, including refusal of a fake here-string literal. The review
+tool checks the bundle root and individual entries for redirection, not an
+arbitrary caller-selected ancestor chain; all writes are to new OS temp paths.
+Hashes are accidental-drift
 checks, not authenticity; an externally changed bundle must not authorize any
 execution, installation or update. The split/join command has no publish route.
 

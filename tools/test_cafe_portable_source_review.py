@@ -43,6 +43,11 @@ class PortableSourceReviewTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     review.split_bytes(data)
 
+    def test_reject_nul_in_otherwise_exact_source(self):
+        mutated = self.original.replace(b"# POWERSHELL_GUI\r\n", b"# POWERSHELL_GUI\r\n\x00", 1)
+        with self.assertRaisesRegex(ValueError, "NUL"):
+            review.split_bytes(mutated)
+
     def test_reject_layout_errors_independent_of_size(self):
         # Minimal non-executable byte fixture tests only layout, not launcher behavior.
         anchors = [anchor for _, anchor in review.LAYOUT[2:]]

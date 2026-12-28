@@ -56,6 +56,8 @@ def read_bounded(path, limit):
 def split_bytes(data):
     if not (0 < len(data) <= MAX_BYTES and data.startswith(b"@echo off\r\n") and data.endswith(b"\r\n")):
         raise ValueError("Invalid portable size or envelope")
+    if b"\x00" in data:
+        raise ValueError("Portable BAT cannot contain NUL bytes")
     data.decode("utf-8", errors="strict")
     if b"\n" in data.replace(b"\r\n", b"") or b"\r" in data.replace(b"\r\n", b""):
         raise ValueError("Portable BAT must contain only CRLF line endings")
