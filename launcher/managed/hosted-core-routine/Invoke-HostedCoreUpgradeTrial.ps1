@@ -130,7 +130,7 @@ function Invoke-HostedCoreUpgradeTrial([string]$Scenario,[string]$BeforeVersion,
                    $after.Previous -cne $initial.Previous -or $after.PreviousSource -cne $initial.PreviousSource){
                     throw 'Distinct prior invocation changed selection, floor, or retried the failed runtime.'
                 }
-                return 'PASS: actual dispatched failure retained prior without reopen; distinct invocation reopened exact verified prior with no retry.'
+                return 'PASS: dispatched failure retained prior without reopen, distinct invocation reopened exact verified prior without retry.'
             }
             if($answer -cne 'PreviousKept' -or -not $case.FailedLaunch -or $case.TrialCount -ne 1 -or
                $selected.Active -cne $p.Version -or $selected.Source -cne $p.ApprovedSourceSha -or $selected.High -cne $version -or
