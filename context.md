@@ -861,42 +861,75 @@ This historical snapshot superseded the December 24 checkpoint at the time; see 
 - **Update Managed Cafe:** [PR #333](https://github.com/fabjoncela/Cs-script/pull/333), hosted [syntax validation](https://github.com/fabjoncela/Cs-script/actions/runs/51784902534) and [managed fixtures](https://github.com/fabjoncela/Cs-script/actions/runs/51784902557), execute the actual Settings callback in the retained Home desktop bridge. Yes signals exactly once and requests closure; No, CS2 busy, missing listener or mixed Home/Core bridge refuse without closing or signaling. The installed .18 launcher callback and verified .20 controller manual-update functions match the tested source; no actual manual update click or new publication is claimed. Core retains its separate one-cycle foreground recheck.
 - **Cross-mode compatibility:** native mode-capability tests reject switching an enrolled Core into Home without an approved package, guard Home settings against missing proof, and retain ordinary legacy mode selection where allowed. Core's first enrollment rejects Home state and HomePC mode; held Core runtime cannot include an Agent. Home startup, manual discovery, Starter and recovery require separately verified Home family, owner/pair and exact local gates. Web Runner retains its independent fixed-ticket/action and release route (Latest 0.7.15); no Home receiver, pairing or updater is introduced. The prior portable-path audit and these source/fixture results are not universal real-device acceptance. The new Starter's one-confirmation activation and auto-update still need separately verified paired acceptance.
 
-## Shared profile / CS2 editor contract (review branch)
+## Shared profile / CS2 editor architecture (Managed Cafe and Web Runner)
 
 `shared-features/ProfileEditorContractV1.json` is the language-neutral
-contract for existing Cafe profile, graphics, CFG, history and Web Runner
-boundaries. The backend `validation.py` remains the normalization authority;
-Windows Cafe continues using its existing profile editor, sync, graphics
-history and fixed Web Runner apply functions. DisplayPolicy is canonical,
-read-only `ApplyPreset`: both Windows and backend normalize every accepted
-preset to that value. Do not offer PreserveCurrent as a persistable edit.
-Graphics RefreshPolicy and exact settings remain editable.
+contract for Cafe profile, graphics, CFG, history and Web Runner boundaries.
+Both Edit Profile interfaces use the same authoritative Cafe backend
+(`fabjoncela/cafelauncher-backend`), not separate Windows and web profile
+stores. The backend keeps a single `profile_revisions` history per canonical
+profile: each revision stores profile JSON, CS2 graphics JSON and CFG text
+together. Both write routes use backend `validation.py` (`normalize_profile`,
+`normalize_graphics`, `validate_cfg`) and reject stale expected revisions;
+web saves additionally compare the base digest. An unchanged bundle does not
+create another revision. A successful new revision is visible to both
+interfaces on a fresh read; a local pending draft or a mirror is not a separate
+authoritative backend or proof that a save happened.
 
-The public HTTPS editor is default-off and uses the separately scoped
-`profile-password-v1` model. A profile editor password creates a short-lived
-cookie scoped to exactly one canonical profile and credential generation.
-Existing public reads remain read-only, and ordinary public Web Runner actions
-remain passwordless. The editor preserves revision/base-digest CAS, route-bound
-idempotent receipts, history restore as a local draft, and opaque CFG. Apply
-requires a fresh scoped editor session, saved revision, explicit confirmation
-and matching editor/Runner origins; local Windows gates remain authoritative.
+- **Managed Cafe / Windows:** `Show-ProfileEditor` and
+  `Get-CafeBackendSnapshot` read the existing `/v1/profiles`, `/v1/graphics`
+  and CFG endpoints as one verified snapshot. Save & Sync uses
+  `Sync-ProfileToBackend` with `PUT /v1/profiles/<profile>/sync`, the existing
+  session-only backend sync bearer token, expected revision and validated
+  profile/graphics/CFG bundle. Exact read-back is required before clearing a
+  local queued edit. No web password or browser session is required by this
+  existing Windows flow.
+- **Web Runner dashboard:** the public HTTPS `/editor` uses separate
+  `profile-password-v1` authentication, creating a short-lived cookie scoped
+  to one canonical profile and credential generation. Its editor save route
+  writes the same backend revision history, with revision/base-digest CAS,
+  route-bound idempotent receipts, explicit Save, history restore as a draft,
+  and opaque CFG (player saves must preserve the current CFG). Public reads
+  remain read-only; ordinary Web Runner actions remain passwordless. Apply
+  is separate from Save and requires a fresh scoped editor session, saved
+  revision, explicit confirmation and matching editor/Runner origins. The
+  Windows Runner's local execution and safety gates remain authoritative.
 
-Only the independently authorized private owner-admin dashboard may issue or
-revoke a short-lived one-use, profile-bound password reset grant. The public
-`/profile-reset` page can redeem the grant via exact-origin HTTPS, without
-exposing private Home admin routes. Passwords use memory-hard salted verifiers;
-a successful atomic reset consumes the grant, advances credential generation
-and invalidates previous sessions for that profile only. FACEIT/Steam
-credentials, sync/publish tokens, local paths and arbitrary commands never
-enter the editor. Existing Home pairing, Controller, Agent, Starter, public
-actions and legacy sync/publish authorities remain unchanged.
+In both interfaces DisplayPolicy is canonical read-only `ApplyPreset`:
+Windows and backend normalize every accepted preset to that value. Do not
+offer PreserveCurrent as a persistable edit. Graphics RefreshPolicy and exact
+settings remain editable.
 
-See `shared-features/ProfileEditorPerProfileAuthPlan.md` for scope and
-acceptance. This is review-only, not proof of deployment. Production admission
-requires an independently reviewed private admin bridge, public HTTPS/reset
-ingress and abuse controls, disposable acceptance of authentication,
-cross-profile refusal, revocation, stale saves, history and Apply, and
-explicit approval of the exact commits.
+The independently authorized private owner-only Profile Admin is separate
+from the public editor and existing Home Remote controls. It may manage
+profile-scoped resets and the privileged admin edit route under its own
+private admission; no public admin endpoint is exposed. A short-lived,
+one-use, profile-bound password reset grant may be redeemed through the
+public HTTPS `/profile-reset` page at the configured origin. Passwords use
+memory-hard salted verifiers; an atomic reset consumes its grant, advances
+credential generation and invalidates previous sessions for that profile
+only. FACEIT/Steam credentials, sync/publish tokens, local paths and arbitrary
+commands never enter the public editor. Existing Home pairing, Controller,
+Agent, Starter, action and legacy sync/publish authorities remain separate.
+
+Deployment evidence: the public per-profile editor and private Profile Admin
+were enabled and verified on December 27, 2026; the exact backend preview
+revision `5365e4d` was independently observed deployed. Default-off remains
+the safe configuration for a new installation; source availability is not
+proof that a particular deployment is enabled. The public editor already
+includes local-only browser crosshair share-code and viewmodel previews:
+preview input is not sent, saved or applied. For extended crosshair/viewmodel
+editing, reuse the existing Windows decoder/validation and shared browser
+preview/parity contracts rather than create duplicate schemas or a separate
+profile store; any future CFG edit/save/apply must retain its own authorization
+and existing revision and execution guards. Browser preview does not prove
+native game appearance or actual Windows apply; live owner save/Apply and
+remaining feature parity are separate acceptance work.
+
+See `shared-features/ProfileEditorPerProfileAuthPlan.md` for the original scope
+and acceptance contract and the backend's `context.md` for its current route
+and storage implementation. Ordinary profile features do not require Home
+component updates or a new Web Runner trust/registration route.
 
 ## Managed graphics helper retention
 
