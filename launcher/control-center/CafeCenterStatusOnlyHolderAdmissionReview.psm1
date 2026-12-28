@@ -17,6 +17,16 @@ $script:Pins=[ordered]@{
  'approved-plan.json'=@(1699,'0909ded9302b1f51140fd9f768afee9e34f2de3be6af9d01bcf9bdf589f6d8fd')
  'installed-proof-host-proof.jsonl'=@(11845,'60c550464cba0ddef2a8025d6859b98ad47a07c148d187146048be0e86c6515e')
 }
+# Fixed separate immutable candidate; never overwrite the original holder.
+$script:LastVerifiedDigest='981217abbd5a73ff688a1de8f3e91843ca56f43f986ef037e5e4eae35efabab1'
+$script:LastVerifiedPins=[ordered]@{}
+foreach($name in $script:Pins.Keys){$script:LastVerifiedPins[$name]=$script:Pins[$name]}
+$script:LastVerifiedPins['CafeControlCenterStatusOnlyHolder.ps1']=@(29763,$script:LastVerifiedDigest)
+$script:LastVerifiedPins['holder-proof.jsonl']=@(11145,'5ad9d46eca42828ff950ef2ff93b842a212925aa70d7db1b15bff43bfa3f4d6d')
+function Get-HolderAdmissionVariant([bool]$LastVerified){
+ if($LastVerified){return @{Digest=$script:LastVerifiedDigest;Pins=$script:LastVerifiedPins;Source='e9ec21e91af89806f794bdec2910613b127c1b90';LinkName='Cafe Control Center - Last verified status.lnk'}}
+ @{Digest=$script:HolderDigest;Pins=$script:Pins;Source='4e9eac292928bd2e5c479562b1f4bc85e3663e44';LinkName='Cafe Control Center - Verified status.lnk'}
+}
 function Get-HolderAdmissionSha([byte[]]$Bytes){$sha=[Security.Cryptography.SHA256]::Create();try{[BitConverter]::ToString($sha.ComputeHash($Bytes)).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}}
 function Read-HolderAdmissionHeld([IO.FileStream]$File,[int]$Limit){
  if($File.Length -lt 1 -or $File.Length -gt $Limit){throw 'Exact admission input length rejected.'}
@@ -76,14 +86,15 @@ function Test-HolderAdmissionDirectoryGuard($Guard){
  try{foreach($row in $Guard){$f=$method.Invoke($null,@($row.Path));try{if($identity.GetValue($f,$null) -cne $row.Identity){return $false}}finally{$f.Dispose()}};return $true}catch{return $false}
 }
 function Close-HolderAdmissionDirectoryGuard($Guard){if($Guard){foreach($row in $Guard){$row.Held.Dispose()}}}
-function Get-HolderAdmissionProofInputs([string]$HolderDirectory,[string]$CompanionDirectory,[string]$HostDirectory,[string]$TrustDirectory){
+function Get-HolderAdmissionProofInputs([string]$HolderDirectory,[string]$CompanionDirectory,[string]$HostDirectory,[string]$TrustDirectory,[bool]$LastVerified=$false){
+ $variant=Get-HolderAdmissionVariant $LastVerified
  Initialize-HolderAdmissionNative
  $files=@{};$paths=@{};$fences=[Collections.Generic.List[IDisposable]]::new();$trust=@{}
  try{
   foreach($spec in @(@($HolderDirectory,@('CafeControlCenterStatusOnlyHolder.ps1','holder-proof.jsonl')),@($CompanionDirectory,@('CafeControlCenter.ps1','control-center-proof.jsonl')),@($HostDirectory,@('CafeControlCenterInstalledProof.exe','installed-proof-manifest.json','approved-plan.json','installed-proof-host-proof.jsonl')))){
    $dir=[IO.Path]::GetFullPath($spec[0]);$fence=[CafeLauncher.CenterNative.InstalledSelectionPathFence]::Hold($dir);$fences.Add($fence)
    foreach($name in $spec[1]){
-    $p=Join-Path $dir $name;$f=[IO.FileStream]::new($p,'Open','Read','Read');$files[$name]=$f;$paths[$name]=$p;$pin=$script:Pins[$name]
+    $p=Join-Path $dir $name;$f=[IO.FileStream]::new($p,'Open','Read','Read');$files[$name]=$f;$paths[$name]=$p;$pin=$variant.Pins[$name]
     if(-not $fence.ExactFile($f,$p) -or $f.Length -ne $pin[0] -or (Get-HolderAdmissionSha (Read-HolderAdmissionHeld $f 4MB)) -cne $pin[1]){throw 'Exact holder admission asset differs.'}
    }
   }
@@ -93,7 +104,7 @@ function Get-HolderAdmissionProofInputs([string]$HolderDirectory,[string]$Compan
   $gh=$trust['gh.exe'].Name;$sig=Get-AuthenticodeSignature -LiteralPath $gh
   if($sig.Status -ne 'Valid' -or $sig.SignatureType -ne 'Authenticode' -or -not $sig.SignerCertificate){throw 'Independent verifier signature rejected.'}
   foreach($item in @(
-   @('CafeControlCenterStatusOnlyHolder.ps1','holder-proof.jsonl','cafe-control-center-installed-proof-build.yml','refs/heads/main','4e9eac292928bd2e5c479562b1f4bc85e3663e44'),
+   @('CafeControlCenterStatusOnlyHolder.ps1','holder-proof.jsonl','cafe-control-center-installed-proof-build.yml','refs/heads/main',$variant.Source),
    @('CafeControlCenter.ps1','control-center-proof.jsonl','cafe-managed-github-release.yml','refs/tags/cafe-github-home-v2026.12.28.3','70cb16f564936c81d009321f788422ed452706c2'),
    @('CafeControlCenterInstalledProof.exe','installed-proof-host-proof.jsonl','cafe-control-center-installed-proof-build.yml','refs/heads/main','ea260cffa19eb941e955d941ac7b31de20de76db'),
    @('installed-proof-manifest.json','installed-proof-host-proof.jsonl','cafe-control-center-installed-proof-build.yml','refs/heads/main','ea260cffa19eb941e955d941ac7b31de20de76db'),
@@ -103,7 +114,7 @@ function Get-HolderAdmissionProofInputs([string]$HolderDirectory,[string]$Compan
   }
   foreach($f in $fences){if(-not $f.Matches()){throw 'Admission path changed.'}}
   $bytes=[ordered]@{}
-  foreach($name in $script:Pins.Keys){$b=Read-HolderAdmissionHeld $files[$name] 4MB;if((Get-HolderAdmissionSha $b) -cne $script:Pins[$name][1]){throw 'Admission asset changed.'};$bytes[$name]=$b}
+  foreach($name in $variant.Pins.Keys){$b=Read-HolderAdmissionHeld $files[$name] 4MB;if((Get-HolderAdmissionSha $b) -cne $variant.Pins[$name][1]){throw 'Admission asset changed.'};$bytes[$name]=$b}
   return $bytes
  }finally{foreach($f in $files.Values){$f.Dispose()};foreach($f in $trust.Values){$f.Dispose()};foreach($f in $fences){$f.Dispose()}}
 }
@@ -111,23 +122,25 @@ function Write-HolderAdmissionNew([string]$Path,[byte[]]$Bytes){
  $f=[IO.FileStream]::new($Path,'CreateNew','Write','None')
  try{$f.Write($Bytes,0,$Bytes.Length);$f.Flush($true)}finally{$f.Dispose()}
 }
-function Test-HolderAdmissionSlot([string]$Directory,$Bytes,[bool]$ProofOnly=$false){
+function Test-HolderAdmissionSlot([string]$Directory,$Bytes,[bool]$ProofOnly=$false,[bool]$LastVerified=$false){
+ $variant=Get-HolderAdmissionVariant $LastVerified
  try{
-  $names=@(if($ProofOnly){'holder-proof.jsonl'}else{$script:Pins.Keys|Where-Object {$_ -cne 'holder-proof.jsonl'}})
+  $names=@(if($ProofOnly){'holder-proof.jsonl'}else{$variant.Pins.Keys|Where-Object {$_ -cne 'holder-proof.jsonl'}})
   if(@(Get-ChildItem -LiteralPath $Directory -Force).Count -ne $names.Count){return $false}
   $fence=[CafeLauncher.CenterNative.InstalledSelectionPathFence]::Hold($Directory)
-  try{foreach($name in $names){$p=Join-Path $Directory $name;$f=[IO.FileStream]::new($p,'Open','Read','Read');try{if(-not $fence.ExactFile($f,$p) -or (Get-HolderAdmissionSha (Read-HolderAdmissionHeld $f 4MB)) -cne $script:Pins[$name][1]){return $false}}finally{$f.Dispose()}};return $fence.Matches()}finally{$fence.Dispose()}
+  try{foreach($name in $names){$p=Join-Path $Directory $name;$f=[IO.FileStream]::new($p,'Open','Read','Read');try{if(-not $fence.ExactFile($f,$p) -or (Get-HolderAdmissionSha (Read-HolderAdmissionHeld $f 4MB)) -cne $variant.Pins[$name][1]){return $false}}finally{$f.Dispose()}};return $fence.Matches()}finally{$fence.Dispose()}
  }catch{return $false}
 }
-function Open-HolderAdmissionExactSlots([string]$Slot,[string]$ProofSlot){
+function Open-HolderAdmissionExactSlots([string]$Slot,[string]$ProofSlot,[bool]$LastVerified=$false){
+ $variant=Get-HolderAdmissionVariant $LastVerified
  $holds=[Collections.Generic.List[IDisposable]]::new()
  try{
-  foreach($spec in @(@($Slot,@($script:Pins.Keys|Where-Object {$_ -cne 'holder-proof.jsonl'})),@($ProofSlot,@('holder-proof.jsonl')))){
+  foreach($spec in @(@($Slot,@($variant.Pins.Keys|Where-Object {$_ -cne 'holder-proof.jsonl'})),@($ProofSlot,@('holder-proof.jsonl')))){
    $fence=[CafeLauncher.CenterNative.InstalledSelectionPathFence]::Hold($spec[0]);$holds.Add($fence)
    if(@(Get-ChildItem -LiteralPath $spec[0] -Force).Count -ne $spec[1].Count){throw 'Exact retained slot inventory differs.'}
    foreach($name in $spec[1]){
     $p=Join-Path $spec[0] $name;$f=[IO.FileStream]::new($p,'Open','Read','Read');$holds.Add($f)
-    if(-not $fence.ExactFile($f,$p) -or (Get-HolderAdmissionSha (Read-HolderAdmissionHeld $f 4MB)) -cne $script:Pins[$name][1]){throw 'Exact retained slot bytes differ.'}
+    if(-not $fence.ExactFile($f,$p) -or (Get-HolderAdmissionSha (Read-HolderAdmissionHeld $f 4MB)) -cne $variant.Pins[$name][1]){throw 'Exact retained slot bytes differ.'}
    }
    if(-not $fence.Matches()){throw 'Exact slot path differs.'}
   }
@@ -139,13 +152,14 @@ function Confirm-HolderAdmissionPublishedLink($Shell,[string]$Link,[string]$Dige
  try{if((Get-HolderAdmissionVerifiedLinkIdentity $Shell $Link $Digest $Exe $Arguments $Slot) -ceq $Identity){$result.Status='HolderStaged'}}catch{}
  $result
 }
-function Stage-HolderAdmissionSlot([string]$Parent,$Bytes,[bool]$ProofOnly=$false){
+function Stage-HolderAdmissionSlot([string]$Parent,$Bytes,[bool]$ProofOnly=$false,[bool]$LastVerified=$false){
+ $variant=Get-HolderAdmissionVariant $LastVerified
  & $script:Install {param($p) Assert-CenterInstallPath $p $true -AllowMissing} $Parent
  $null=[IO.Directory]::CreateDirectory($Parent)
  $fence=Open-HolderAdmissionDirectoryGuard $Parent
  try{
-  $target=Join-Path $Parent $script:HolderDigest
-  if(Test-Path -LiteralPath $target){if(-not (Test-HolderAdmissionSlot $target $Bytes $ProofOnly)){throw 'Existing holder slot conflicts.'};return $target}
+  $target=Join-Path $Parent $variant.Digest
+  if(Test-Path -LiteralPath $target){if(-not (Test-HolderAdmissionSlot $target $Bytes $ProofOnly $LastVerified)){throw 'Existing holder slot conflicts.'};return $target}
   # Held ancestors intentionally refuse directory renames. Create only the
   # distinct digest slot with CreateNew leaves; no link until exact closure.
   # An interrupted partial slot stays unselected and is never overwritten.
@@ -153,34 +167,36 @@ function Stage-HolderAdmissionSlot([string]$Parent,$Bytes,[bool]$ProofOnly=$fals
   $targetGuard=Open-HolderAdmissionDirectoryGuard $target
   try{
    if(@(Get-ChildItem -LiteralPath $target -Force).Count){throw 'Fresh holder slot not empty.'}
-   $names=@(if($ProofOnly){'holder-proof.jsonl'}else{$script:Pins.Keys|Where-Object {$_ -cne 'holder-proof.jsonl'}})
+   $names=@(if($ProofOnly){'holder-proof.jsonl'}else{$variant.Pins.Keys|Where-Object {$_ -cne 'holder-proof.jsonl'}})
    foreach($name in $names){Write-HolderAdmissionNew (Join-Path $target $name) $Bytes[$name]}
-   if(-not(Test-HolderAdmissionSlot $target $Bytes $ProofOnly) -or -not(Test-HolderAdmissionDirectoryGuard $fence) -or -not(Test-HolderAdmissionDirectoryGuard $targetGuard)){throw 'Final holder slot unconfirmed.'}
+   if(-not(Test-HolderAdmissionSlot $target $Bytes $ProofOnly $LastVerified) -or -not(Test-HolderAdmissionDirectoryGuard $fence) -or -not(Test-HolderAdmissionDirectoryGuard $targetGuard)){throw 'Final holder slot unconfirmed.'}
   }finally{Close-HolderAdmissionDirectoryGuard $targetGuard}
   return $target
  }finally{Close-HolderAdmissionDirectoryGuard $fence}
 }
-function New-HolderAdmissionArguments([string]$Path,[string]$Digest,[bool]$Fixture){
+function New-HolderAdmissionArguments([string]$Path,[string]$Digest,[bool]$Fixture,[bool]$LastVerified=$false){
  # Production uses fixed exact reviewed argument builder. Fixture tests the
  # same generated wrapper against its inert temp path; never launch it.
- if(-not $Fixture){return New-CafeCenterHolderEntryArgumentsReview $Path $Digest}
+ $builder=if($LastVerified){'New-CafeCenterLastVerifiedHolderEntryArgumentsReview'}else{'New-CafeCenterHolderEntryArgumentsReview'}
+ if(-not $Fixture){return & $builder $Path $Digest}
  $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
  $prod=Join-Path $local ('CafeLauncher\ControlCenter\StatusOnlyHolder\'+$Digest+'\CafeControlCenterStatusOnlyHolder.ps1')
- (New-CafeCenterHolderEntryArgumentsReview $prod $Digest).Replace($prod.Replace("'","''"),$Path.Replace("'","''"))
+ (& $builder $prod $Digest).Replace($prod.Replace("'","''"),$Path.Replace("'","''"))
 }
-function Stage-HolderAdmissionAt([string]$Root,[string]$Programs,$Bytes,[bool]$Fixture=$false){
+function Stage-HolderAdmissionAt([string]$Root,[string]$Programs,$Bytes,[bool]$Fixture=$false,[bool]$LastVerified=$false){
+ $variant=Get-HolderAdmissionVariant $LastVerified
  $center=Join-Path $Root 'ControlCenter';$holderParent=Join-Path $center 'StatusOnlyHolder';$proofParent=Join-Path $center 'StatusOnlyHolderProofs'
- $link=Join-Path $Programs 'Cafe Control Center - Verified status.lnk'
+ $link=Join-Path $Programs $variant.LinkName
  if(Test-Path -LiteralPath $link){throw 'Existing separate holder shortcut preserved; review required.'}
  $cf=Open-HolderAdmissionDirectoryGuard $center;$pf=$null
  try{$pf=Open-HolderAdmissionDirectoryGuard $Programs}catch{Close-HolderAdmissionDirectoryGuard $cf;throw}
  $shell=$null;$lnk=$null;$slotHolds=$null
  try{
-  $slot=Stage-HolderAdmissionSlot $holderParent $Bytes
-  $proofSlot=Stage-HolderAdmissionSlot $proofParent $Bytes $true
-  $slotHolds=Open-HolderAdmissionExactSlots $slot $proofSlot
+  $slot=Stage-HolderAdmissionSlot $holderParent $Bytes $false $LastVerified
+  $proofSlot=Stage-HolderAdmissionSlot $proofParent $Bytes $true $LastVerified
+  $slotHolds=Open-HolderAdmissionExactSlots $slot $proofSlot $LastVerified
   $entry=Join-Path $slot 'CafeControlCenterStatusOnlyHolder.ps1'
-  $argsText=New-HolderAdmissionArguments $entry $script:HolderDigest $Fixture
+  $argsText=New-HolderAdmissionArguments $entry $variant.Digest $Fixture $LastVerified
   if($argsText.Length -gt 1023){throw 'Separate holder shortcut arguments too long.'}
   $exe=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
   $tmp=Join-Path $Programs ('.CafeHolder-'+[guid]::NewGuid().ToString('N')+'.lnk')
@@ -194,7 +210,7 @@ function Stage-HolderAdmissionAt([string]$Root,[string]$Programs,$Bytes,[bool]$F
   # The handle-bound no-replace rename published only the previously validated
   # object. Preserve its rollback receipt even if postpublication observation fails.
   $result=Confirm-HolderAdmissionPublishedLink $shell $link $digest $id $exe $argsText $slot
-  if(-not(Test-HolderAdmissionSlot $slot $Bytes) -or -not(Test-HolderAdmissionSlot $proofSlot $Bytes $true) -or -not(Test-HolderAdmissionDirectoryGuard $cf) -or -not(Test-HolderAdmissionDirectoryGuard $pf)){$result.Status='HolderStagedScopeUnconfirmed'}
+  if(-not(Test-HolderAdmissionSlot $slot $Bytes $false $LastVerified) -or -not(Test-HolderAdmissionSlot $proofSlot $Bytes $true $LastVerified) -or -not(Test-HolderAdmissionDirectoryGuard $cf) -or -not(Test-HolderAdmissionDirectoryGuard $pf)){$result.Status='HolderStagedScopeUnconfirmed'}
   $result
  }finally{if($slotHolds){foreach($h in $slotHolds){$h.Dispose()}};if($lnk){[void][Runtime.InteropServices.Marshal]::ReleaseComObject($lnk)};if($shell){[void][Runtime.InteropServices.Marshal]::ReleaseComObject($shell)};Close-HolderAdmissionDirectoryGuard $pf;Close-HolderAdmissionDirectoryGuard $cf}
 }
@@ -208,21 +224,22 @@ function Confirm-HolderAdmissionRemovalScope([string]$Result,[string]$Before,[sc
  try{if($Before -cne (& $ReadSnapshot)){return 'HolderShortcutRemovedScopeUnconfirmed'}}catch{return 'HolderShortcutRemovedScopeUnconfirmed'}
  return $Result
 }
-function Remove-HolderAdmissionAt([string]$Root,[string]$Programs,[string]$Digest,[string]$Identity,[bool]$Fixture=$false){
- $center=Join-Path $Root 'ControlCenter';$slot=Join-Path (Join-Path $center 'StatusOnlyHolder') $script:HolderDigest
- $entry=Join-Path $slot 'CafeControlCenterStatusOnlyHolder.ps1';$link=Join-Path $Programs 'Cafe Control Center - Verified status.lnk'
+function Remove-HolderAdmissionAt([string]$Root,[string]$Programs,[string]$Digest,[string]$Identity,[bool]$Fixture=$false,[bool]$LastVerified=$false){
+ $variant=Get-HolderAdmissionVariant $LastVerified
+ $center=Join-Path $Root 'ControlCenter';$slot=Join-Path (Join-Path $center 'StatusOnlyHolder') $variant.Digest
+ $entry=Join-Path $slot 'CafeControlCenterStatusOnlyHolder.ps1';$link=Join-Path $Programs $variant.LinkName
  $cf=Open-HolderAdmissionDirectoryGuard $center;$pf=$null
  try{$pf=Open-HolderAdmissionDirectoryGuard $Programs}catch{Close-HolderAdmissionDirectoryGuard $cf;throw};$shell=$null;$slotHolds=$null
  try{
-  $proofSlot=Join-Path (Join-Path $center 'StatusOnlyHolderProofs') $script:HolderDigest
-  $slotHolds=Open-HolderAdmissionExactSlots $slot $proofSlot
-  $exe=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe';$argsText=New-HolderAdmissionArguments $entry $script:HolderDigest $Fixture
+  $proofSlot=Join-Path (Join-Path $center 'StatusOnlyHolderProofs') $variant.Digest
+  $slotHolds=Open-HolderAdmissionExactSlots $slot $proofSlot $LastVerified
+  $exe=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe';$argsText=New-HolderAdmissionArguments $entry $variant.Digest $Fixture $LastVerified
   $shell=New-Object -ComObject WScript.Shell
   if(-not (& $script:Install {param($s,$p,$e,$a,$d) Test-CenterShortcut $s $p $e $a $d} $shell $link $exe $argsText $slot) -or -not(Test-HolderAdmissionDirectoryGuard $cf) -or -not(Test-HolderAdmissionDirectoryGuard $pf)){throw 'Separate holder rollback metadata rejected.'}
   if((Get-HolderAdmissionNativeIdentity $link $Digest) -cne $Identity){throw 'Separate holder rollback identity differs.'}
   if(-not(Remove-HolderAdmissionIdleLink $Root $link $Digest $Identity $Fixture)){return 'Deferred or not idle'}
   if(Test-Path -LiteralPath $link){throw 'Separate holder rollback unconfirmed.'}
-  if(-not(Test-HolderAdmissionSlot $slot $null) -or -not(Test-HolderAdmissionSlot $proofSlot $null $true)){return 'HolderShortcutRemovedScopeUnconfirmed'}
+  if(-not(Test-HolderAdmissionSlot $slot $null $false $LastVerified) -or -not(Test-HolderAdmissionSlot $proofSlot $null $true $LastVerified)){return 'HolderShortcutRemovedScopeUnconfirmed'}
   'HolderShortcutRemoved; exact holder slot/proof retained'
  }finally{if($slotHolds){foreach($h in $slotHolds){$h.Dispose()}};if($shell){[void][Runtime.InteropServices.Marshal]::ReleaseComObject($shell)};Close-HolderAdmissionDirectoryGuard $pf;Close-HolderAdmissionDirectoryGuard $cf}
 }
@@ -490,4 +507,62 @@ function Remove-CafeVerifiedStatusOnlyHolderShortcut {
   Confirm-HolderAdmissionRemovalScope $result $before {& $script:Install {param($r) Get-CafeCenterBindingCommitSnapshot $r {Read-CafeCenterBindingTaskRoute}} $paths.Root}
  }finally{if($desktop){$desktop.Dispose()};if($gate){$gate.Dispose()};if($activity){$activity.Dispose()}}
 }
-Export-ModuleMember -Function Install-CafeVerifiedStatusOnlyHolder,Remove-CafeVerifiedStatusOnlyHolderShortcut,Switch-CafeVerifiedStatusOnlyHolderSelection
+# New last-verified holder admission keeps exact .28.3 canonical and the
+# original holder as independent rollback. Only a new digest slot/link.
+function Test-LastVerifiedHolderScope($Paths,[string]$Scope,[string]$OriginalLinkDigest,[string]$OriginalLinkIdentity){
+ try{
+  $snapshot=& $script:Install {param($r) Get-CafeCenterBindingCommitSnapshot $r {Read-CafeCenterBindingTaskRoute}} $Paths.Root
+  if(-not $snapshot -or (Get-HolderAdmissionSha $script:Utf.GetBytes([string]$snapshot)) -cne $Scope -or -not(Test-HolderAdmissionIdle $Paths.Root)){return $false}
+  # An open holder keeps its exact bundle leased. Do not stop it; the user
+  # may close the read-only window normally before an attended operation.
+  if(@(Get-Process -Name powershell -ErrorAction SilentlyContinue|Where-Object {$_.MainWindowTitle -ceq 'Cafe Control Center (verified installed status only)'}).Count){return $false}
+  Test-HolderAdmissionSwitchSelection $Paths '2e6be2c98435872e89a9f9bcbb258faaf98aa0f697138b8bfdbdf8f732060e20' $OriginalLinkDigest $OriginalLinkIdentity
+ }catch{return $false}
+}
+function Invoke-LastVerifiedHolderMutation($Paths,[scriptblock]$Eligibility,[scriptblock]$Operation){
+ # The reviewed caller obtains genuine ShouldProcess before this function.
+ # Bounded permission-to-begin only; one exact stage/removal, never retry it.
+ $fence=Open-HolderAdmissionSwitchActivityFence $Paths.Root $Eligibility
+ if($fence.Status -cne 'Acquired'){return $fence}
+ $activity=$fence.Held;$install=$null;$desktop=$null
+ try{
+  $gp=Join-Path $Paths.Root 'ControlCenter\install.lock';$dp=Join-Path $Paths.Root 'Managed\desktop-session.lock'
+  & $script:Install {param($p) Assert-CenterInstallPath $p $false} $gp
+  & $script:Install {param($p) Assert-CenterInstallPath $p $false} $dp
+  try{$install=[IO.FileStream]::new($gp,'Open','ReadWrite','None');$desktop=[IO.FileStream]::new($dp,'Open','ReadWrite','None')}catch{return @{Status='Deferred';Category='ExistingInstallOrDesktopLockUnavailable'}}
+  if(-not (& $Eligibility)){return @{Status='Deferred';Category='ScopeIdleOrSelectionChanged'}}
+  $result=& $Operation
+  $confirmed=$false;try{$confirmed=[bool](& $Eligibility)}catch{}
+  if($result -is [string]){
+   if($result -ceq 'HolderShortcutRemoved; exact holder slot/proof retained' -and -not $confirmed){return 'HolderShortcutRemovedScopeUnconfirmed'}
+  }elseif(-not $confirmed){$result.Status='HolderStagedScopeUnconfirmed'}
+  return $result
+ }finally{if($desktop){$desktop.Dispose()};if($install){$install.Dispose()};$activity.Dispose()}
+}
+function Install-CafeVerifiedLastVerifiedHolder {
+ [CmdletBinding(SupportsShouldProcess,ConfirmImpact='High')]
+ param([Parameter(Mandatory)][string]$HolderArtifactDirectory,[Parameter(Mandatory)][string]$CompanionArtifactDirectory,[Parameter(Mandatory)][string]$HostArtifactDirectory,
+ [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$ExpectedScopeSha256,
+ [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$OriginalLinkDigest,
+ [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{8}:[a-f0-9]{16}\z')][string]$OriginalLinkIdentity)
+ $paths=& $script:Install {Assert-CenterCurrentUser}
+ $bytes=Get-HolderAdmissionProofInputs $HolderArtifactDirectory $CompanionArtifactDirectory $HostArtifactDirectory (Join-Path $paths.Root 'GitHubTrust\Home') $true
+ $guard={Test-LastVerifiedHolderScope $paths $ExpectedScopeSha256 $OriginalLinkDigest $OriginalLinkIdentity}
+ if(-not (& $guard)){return @{Status='Deferred';Category='ScopeIdleOrSelectionChanged'}}
+ if(-not $PSCmdlet.ShouldProcess('Current Windows account','Stage separately verified last-verified holder; preserve original holder and canonical .28.3')){return @{Status='NotApproved'}}
+ Invoke-LastVerifiedHolderMutation $paths $guard {Stage-HolderAdmissionAt $paths.Root $paths.Programs $bytes $false $true}
+}
+function Remove-CafeVerifiedLastVerifiedHolderShortcut {
+ [CmdletBinding(SupportsShouldProcess,ConfirmImpact='High')]
+ param([Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$LinkDigest,
+ [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{8}:[a-f0-9]{16}\z')][string]$LinkIdentity,
+ [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$ExpectedScopeSha256,
+ [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$OriginalLinkDigest,
+ [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{8}:[a-f0-9]{16}\z')][string]$OriginalLinkIdentity)
+ $paths=& $script:Install {Assert-CenterCurrentUser};Initialize-HolderAdmissionNative
+ $guard={Test-LastVerifiedHolderScope $paths $ExpectedScopeSha256 $OriginalLinkDigest $OriginalLinkIdentity}
+ if(-not (& $guard)){return @{Status='Deferred';Category='ScopeIdleOrSelectionChanged'}}
+ if(-not $PSCmdlet.ShouldProcess('Current Windows account','Remove only the original last-verified holder shortcut; preserve previous holder and all proof slots')){return @{Status='NotApproved'}}
+ Invoke-LastVerifiedHolderMutation $paths $guard {Remove-HolderAdmissionAt $paths.Root $paths.Programs $LinkDigest $LinkIdentity $false $true}
+}
+Export-ModuleMember -Function Install-CafeVerifiedStatusOnlyHolder,Remove-CafeVerifiedStatusOnlyHolderShortcut,Switch-CafeVerifiedStatusOnlyHolderSelection,Install-CafeVerifiedLastVerifiedHolder,Remove-CafeVerifiedLastVerifiedHolderShortcut

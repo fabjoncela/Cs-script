@@ -1,19 +1,23 @@
 ﻿#Requires -Version 5.1
 [CmdletBinding()]
-param([string]$HolderArtifactDirectory,[string]$CompanionArtifactDirectory,[string]$HostArtifactDirectory)
+param([string]$HolderArtifactDirectory,[string]$CompanionArtifactDirectory,[string]$HostArtifactDirectory,[string]$LastVerifiedArtifactDirectory)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
-if(-not ($HolderArtifactDirectory -or $CompanionArtifactDirectory -or $HostArtifactDirectory)){
+if(-not ($HolderArtifactDirectory -or $CompanionArtifactDirectory -or $HostArtifactDirectory -or $LastVerifiedArtifactDirectory)){
  # Ordinary PR gate only: parser/exported attended surface, no real assets,
  # no installed owner state, no proof or stage/rollback invocation.
  $p=Join-Path $PSScriptRoot 'CafeCenterStatusOnlyHolderAdmissionReview.psm1'
- $tokens=$null;$errors=$null;$null=[Management.Automation.Language.Parser]::ParseFile($p,[ref]$tokens,[ref]$errors)
+ $tokens=$null;$errors=$null;$ast=[Management.Automation.Language.Parser]::ParseFile($p,[ref]$tokens,[ref]$errors)
  if($errors.Count){throw 'Holder admission parser failed.'}
  $m=Import-Module $p -PassThru -DisableNameChecking
  try{
   $names=@($m.ExportedFunctions.Keys|Sort-Object)
-  if(($names -join ',') -cne 'Install-CafeVerifiedStatusOnlyHolder,Remove-CafeVerifiedStatusOnlyHolderShortcut,Switch-CafeVerifiedStatusOnlyHolderSelection'){throw 'Unexpected admission callable surface.'}
+  if(($names -join ',') -cne 'Install-CafeVerifiedLastVerifiedHolder,Install-CafeVerifiedStatusOnlyHolder,Remove-CafeVerifiedLastVerifiedHolderShortcut,Remove-CafeVerifiedStatusOnlyHolderShortcut,Switch-CafeVerifiedStatusOnlyHolderSelection'){throw 'Unexpected admission callable surface.'}
   foreach($name in $names){$f=$m.ExportedFunctions[$name];if(-not $f.Parameters.ContainsKey('WhatIf') -or -not $f.Parameters.ContainsKey('Confirm')){throw 'Attended admission guard missing.'}}
+  foreach($name in 'Install-CafeVerifiedLastVerifiedHolder','Remove-CafeVerifiedLastVerifiedHolderShortcut'){
+   $fn=@($ast.FindAll({param($node)$node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq $name},$true))
+   if($fn.Count -ne 1 -or $fn[0].Extent.Text.IndexOf('$PSCmdlet.ShouldProcess') -lt 0 -or $fn[0].Extent.Text.IndexOf('$PSCmdlet.ShouldProcess') -ge $fn[0].Extent.Text.IndexOf('Invoke-LastVerifiedHolderMutation')){throw 'Last-verified genuine consent order differs.'}
+  }
  }finally{Remove-Module $m -ErrorAction SilentlyContinue}
  'PASS: source-only admission parser and exact attended callable surface; no actual proof or stage.'
  return
@@ -38,6 +42,29 @@ try{
  if($result.Status -cne 'HolderStaged' -or $result.OperationAuthority -cne 'None'){throw 'Actual fixture holder stage failed.'}
  $link=Join-Path $programs 'Cafe Control Center - Verified status.lnk'
  if(-not(Test-Path -LiteralPath $link) -or (Get-FileHash -LiteralPath $old).Hash -cne $oldSha -or (Get-FileHash -LiteralPath $base).Hash -cne $baseSha){throw 'Canonical fixture changed.'}
+ if($LastVerifiedArtifactDirectory){
+  $crossProof=$false;try{& $m {param($h,$c,$n,$t) Get-HolderAdmissionProofInputs $h $c $n $t $true} $HolderArtifactDirectory $CompanionArtifactDirectory $HostArtifactDirectory $trust|Out-Null}catch{$crossProof=$_.Exception.Message -ceq 'Exact holder admission asset differs.'}
+  if(-not $crossProof){throw 'Original holder proof accepted as new holder.'}
+  $new=& $m {param($r,$p,$h,$c,$n,$t)
+   $bytes=Get-HolderAdmissionProofInputs $h $c $n $t $true
+   Stage-HolderAdmissionAt $r $p $bytes $true $true
+  } $root $programs $LastVerifiedArtifactDirectory $CompanionArtifactDirectory $HostArtifactDirectory $trust
+  if($new.Status -cne 'HolderStaged' -or $new.OperationAuthority -cne 'None'){throw 'New actual holder stage failed.'}
+  $newLink=Join-Path $programs 'Cafe Control Center - Last verified status.lnk'
+  $oldLinkHash=(Get-FileHash -LiteralPath $link).Hash.ToLowerInvariant()
+  if(-not(Test-Path -LiteralPath $newLink) -or $oldLinkHash -cne $result.LinkDigest){throw 'Previous holder was changed.'}
+  $cross=$false;try{& $m {param($r,$p,$d,$i) Remove-HolderAdmissionAt $r $p $d $i $true $true} $root $programs $result.LinkDigest $result.LinkIdentity|Out-Null}catch{$cross=$true}
+  if(-not $cross -or -not(Test-Path -LiteralPath $newLink)){throw 'Crossed original/new holder rollback accepted.'}
+  $rolled=& $m {param($r,$p,$d,$i) Remove-HolderAdmissionAt $r $p $d $i $true $true} $root $programs $new.LinkDigest $new.LinkIdentity
+  if($rolled -cne 'HolderShortcutRemoved; exact holder slot/proof retained' -or (Test-Path -LiteralPath $newLink) -or (Get-FileHash -LiteralPath $link).Hash.ToLowerInvariant() -cne $result.LinkDigest){throw 'New exact rollback changed previous holder.'}
+  $retained=& $m {param($r)
+   $variant=Get-HolderAdmissionVariant $true;$slot=Join-Path $r ('ControlCenter\StatusOnlyHolder\'+$variant.Digest);$proof=Join-Path $r ('ControlCenter\StatusOnlyHolderProofs\'+$variant.Digest)
+   $holds=Open-HolderAdmissionExactSlots $slot $proof $true
+   try{$true}finally{foreach($h in $holds){$h.Dispose()}}
+  } $root
+  if(-not $retained){throw 'New exact proof slot lost.'}
+  'PASS: genuine second holder proof, distinct real native COM link, crossed original/new receipt refusal, exact second-link rollback preserves original holder and canonical sentinel.'
+ }
  # Native publication rejects a crossed same-byte source object and refuses
  # replacing an existing destination. These are real disposable link files.
  $race=& $m {param($p,$original)

@@ -16,6 +16,6 @@ try{
  if($sig.Status -ne 'Valid' -or -not $sig.SignerCertificate){throw 'Standard Authenticode verifier not functional.'}
  if((ConvertFrom-Json '{"value":1}').value -ne 1){throw 'Standard JSON conversion differs.'}
  $module=Import-Module (Join-Path $PSScriptRoot 'CafeCenterStatusOnlyHolderAdmissionReview.psm1') -PassThru -DisableNameChecking
- if(($module.ExportedFunctions.Keys|Sort-Object) -join ',' -cne 'Install-CafeVerifiedStatusOnlyHolder,Remove-CafeVerifiedStatusOnlyHolderShortcut,Switch-CafeVerifiedStatusOnlyHolderSelection'){throw 'Admission callable surface differs.'}
+ if(($module.ExportedFunctions.Keys|Sort-Object) -join ',' -cne 'Install-CafeVerifiedLastVerifiedHolder,Install-CafeVerifiedStatusOnlyHolder,Remove-CafeVerifiedLastVerifiedHolderShortcut,Remove-CafeVerifiedStatusOnlyHolderShortcut,Switch-CafeVerifiedStatusOnlyHolderSelection'){throw 'Admission callable surface differs.'}
  'PASS: clean real WinPS5.1, incompatible process module path, exact system module provenance, real SHA and Authenticode, JSON and unchanged admission import; no owner operation.'
 }finally{[IO.File]::Delete($fixture)}
