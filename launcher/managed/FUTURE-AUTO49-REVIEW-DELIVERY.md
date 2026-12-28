@@ -2,14 +2,18 @@
 
 The local `review/auto49-reconcile-current` branch combines this disarmed
 review source with `origin/main` at `a1c1e4e`. The merge retained the current
-Home 27.4 Agent pin and native parent-exit observation. A terminal native
+Home 27.4 native parent-exit observation. Commit `33b8881` pins the merged
+Home Agent bytes in the portable launcher and advances its release marker to
+`2026.12.26.12`. A terminal native
 parent now refuses Controller maintenance preparation and acknowledgment;
 the disconnected local maintenance fixture covers both refusals. The fixed
 manual workflow still accepts only its original named review branch, so this
 reconciliation branch cannot be dispatched as a build candidate. The closed
-FutureAuto49 archive fixture and local recovery/rollback tests pass, but no
-new artifact, production approval or paired acceptance follows from this
-merge.
+FutureAuto49 archive fixture and local recovery/rollback tests pass. At exact
+source `33b8881`, a local Home runtime package prepared for attestation and an
+unsigned native Controller candidate built with synthetic version
+`2026.12.28.1`; they are compile checks only, without hosted provenance,
+signature, production approval or paired acceptance.
 
 The separate workflow cafe-home-future-auto49-review-build.yml is present on
 `main` but dispatches only the exact owner-reviewed branch
