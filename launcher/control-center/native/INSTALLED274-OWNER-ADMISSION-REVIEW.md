@@ -1,6 +1,7 @@
 # Home 27.4 installed-selection owner admission review
 
-Status: exact build-only candidate prepared for independent review. This file
+Status: exact build-only candidate independently checked and observed once
+under a separate owner-authorized read-only capture. This file
 does **not** admit its execution on a paired PC or add it to the production
 Control Center. The owner266 `--verify-owner` admission is limited to its
 26.10 build and cannot be reused for this different host or route.
@@ -31,9 +32,23 @@ three need independent verification against the exact repository, workflow,
 main source, hosted runner, pinned verifier and trusted root. Artifact or
 manifest self-consistency alone is insufficient.
 
+## Prior one-time read-only observation (closed)
+
+On 2026-12-27 UTC the independently verified candidate above was held with
+its exact proof, plan, manifest and independently pinned verifier/root. A
+separately authorized eligible owner observation of only
+`--verify-installed-selection` returned exit 0 after 8019 ms. The closed
+`InstalledActiveSelectionProofOnlyV1` result identified installed Cafe/Agent
+27.4 and retained Controller 26.6, with `nativeStatus: HomeRuntimeVerified`,
+`liveHealth: Unknown`, and controls disabled. No install, binding, permission,
+operational command or retry was performed. This is historical observation
+of that exact selection, not current status, UI admission, new invocation
+permission or future release qualification. Do not repeat that consumed
+one-time observation based on this record.
+
 ## Separate owner admission gate
 
-Before any one-time `--verify-installed-selection` observation, a separate
+For any future distinct one-time `--verify-installed-selection` observation, a separate
 exact owner admission must review this candidate and the hosted native path
 fence's write/delete/ancestor-rename refusal evidence. The current
 production Center has no installed-only host admission. The candidate must
