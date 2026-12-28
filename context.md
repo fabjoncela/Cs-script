@@ -479,3 +479,11 @@ Actual protected workflow, independently admitted release orchestrator
 and real owner review still remain separate.
 The current immutable Latest remains 0.7.17; no publication or readiness
 flag changed.
+**Runner exact retained hosted route (review source, default off):** The
+[separate dispatcher and protected proof/transaction workflow](web-runner/retained-publisher/HOSTED-PROTECTED-ROUTE.md)
+uses an owner-only narrow Actions-write dispatch to the exact main bot run,
+real separate reviewer/no-bypass environment, and a distinct Administration/
+Actions-read policy credential. The held exact original 0.7.18 archive and
+three independent proofs passed read-only acquisition; no publication,
+credential activation, Latest switch, installed update or readiness flip is
+claimed. Existing 0.7.17 remains admitted until separate native acceptance.

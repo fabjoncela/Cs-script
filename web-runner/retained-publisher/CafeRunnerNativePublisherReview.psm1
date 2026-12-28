@@ -484,6 +484,12 @@ function Get-CafeRunnerProviderObservationWithClient($Enabled,$RunId,[string]$Pu
            -not (Test-CafeRunnerExactString $run.display_title $script:Runner018RunTitle)){return $refused}
         $environment=Get-CafeRunnerProviderReadWithClient 'Environment' $RunId $Token $Client
         $branches=Get-CafeRunnerProviderReadWithClient 'Branches' $RunId $Token $Client
+        if(-not (Test-CafeRunnerExactId $environment.id) -or $environment.id -ne 32446897166L -or
+           @($environment.protection_rules).Count -ne 2 -or
+           @($environment.protection_rules|Where-Object {(Test-CafeRunnerExactId $_.id) -and $_.id -eq 78576107L -and $_.type -ceq 'required_reviewers'}).Count -ne 1 -or
+           @($environment.protection_rules|Where-Object {(Test-CafeRunnerExactId $_.id) -and $_.id -eq 78576119L -and $_.type -ceq 'branch_policy'}).Count -ne 1 -or
+           @($branches.branch_policies).Count -ne 1 -or -not (Test-CafeRunnerExactId $branches.branch_policies[0].id) -or
+           $branches.branch_policies[0].id -ne 73065286L){return $refused}
         $policy=Get-CafeRunnerProviderReadWithClient 'Immutable' $RunId $Token $Client
         $approvals=Get-CafeRunnerProviderReadWithClient 'Approvals' $RunId $Token $Client
         $main=Get-CafeRunnerProviderReadWithClient 'Main' $RunId $Token $Client
@@ -510,7 +516,231 @@ function Get-CafeRunnerProviderObservation($Enabled,$RunId,[string]$PublisherSou
     finally{$client.Dispose()}
 }
 
-# There is deliberately no exported production transport or mutation entry.
-# Module privacy is not a security boundary; only an independently admitted
-# protected workflow may ever obtain a real write credential and call these.
+
+# Fixed retained .18 transaction. No general release/tag/version surface.
+$script:Runner018Source='2df77962b8e6b7b1b349ca9014953e39a7f3c773'
+$script:Runner017Tag='cafelauncher-web-runner-v0.7.17'
+$script:Runner017Id=498859513L
+$script:Runner017Source='ab9a8f1d65330ae1410cf35f1e9fbe21d5fbcc86'
+$script:Runner017Pins=[ordered]@{
+    'CafeLauncherWebRunner.exe'=@{Id=948624211L;Size=73216L;Hash='ff826c1f3b2fe65e3f4e62078d46e2226115a787f5155c585c745e15ec06bc6c'}
+    'CafeLauncherWebRunner.exe.sha256'=@{Id=948624204L;Size=91L;Hash='45ba4c45c0121d4e7c93d964a701cf69b32c2c304f7f5357c5b463a35d93031d'}
+    'CafeLauncherWebRunner.release.json'=@{Id=948624203L;Size=109L;Hash='8eb87922306a64f4fda03514142a5376e2a3687734a687f11d4578f87111730b'}
+}
+$script:Runner018Pins=[ordered]@{
+    'CafeLauncherWebRunner.exe'=@{Size=74240L;Hash='3d20915a60553d23e3f6256d09ed367d3f69c4d7c420c19db3ea78020db6cdd7'}
+    'CafeLauncherWebRunner.exe.sha256'=@{Size=91L;Hash='245ba79e875db54d6e4ed170dd1ecb0432629c60279bf530a25f87afb18bf373'}
+    'CafeLauncherWebRunner.release.json'=@{Size=109L;Hash='fe2fea59d60ed53b389ae814a6a5570b9ee213a9e62a1b97adfbdc55fc2681c6'}
+    'runner-proof.jsonl'=@{Size=11610L;Hash='9d1354fd200f5232403dd4c654761d72333b3c82ff707e306425d2452b73fa0a'}
+}
+function Get-CafeRunnerReleaseReply([string]$Path,[string]$Token,[Net.Http.HttpClient]$Client,[switch]$Missing){
+    if($Path -cnotmatch '\A(?:releases/(?:latest|[1-9][0-9]{0,18}|tags/cafelauncher-web-runner-v0\.7\.(?:17|18))|git/ref/tags/cafelauncher-web-runner-v0\.7\.(?:17|18)|releases\?per_page=4&page=[1-9][0-9]{0,2})\z'){throw 'Runner release read path refused.'}
+    if($Missing -and $Path -cnotin @("releases/tags/$script:RunnerTag","git/ref/tags/$script:RunnerTag")){throw 'Runner absence path refused.'}
+    Assert-CafeRunnerReviewBearer $Token
+    $request=[Net.Http.HttpRequestMessage]::new([Net.Http.HttpMethod]::Get,[Uri]("https://api.github.com/repos/fabjoncela/Cs-script/$Path"))
+    $response=$null
+    try{
+        $request.Headers.Authorization=[Net.Http.Headers.AuthenticationHeaderValue]::new('Bearer',$Token)
+        $request.Headers.UserAgent.ParseAdd('CafeLauncher-Retained-Runner-Publisher')
+        $request.Headers.Accept.ParseAdd('application/vnd.github+json')
+        $request.Headers.Add('X-GitHub-Api-Version','2022-11-28')
+        $response=$Client.SendAsync($request,[Net.Http.HttpCompletionOption]::ResponseContentRead).GetAwaiter().GetResult()
+        if($Missing -and [int]$response.StatusCode -eq 404){return $null}
+        if([int]$response.StatusCode -ne 200){throw 'status'}
+        $bytes=$response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult()
+        if($Path -notlike 'releases?per_page*'){return Get-CafeRunnerReviewJsonObject $bytes 65536}
+        if($bytes.Length -lt 2 -or $bytes.Length -gt 65536){throw 'size'}
+        $raw=[Text.UTF8Encoding]::new($false,$true).GetString($bytes)
+        if(-not $raw.TrimStart().StartsWith('[',[StringComparison]::Ordinal) -or -not [CafeRunnerNativeJsonClosureReview]::Valid($raw)){throw 'shape'}
+        $serializer=[System.Web.Script.Serialization.JavaScriptSerializer]::new()
+        $serializer.MaxJsonLength=65536;$serializer.RecursionLimit=20
+        $rows=Convert-CafeRunnerReviewJsonValue ($serializer.DeserializeObject($raw))
+        if($rows -isnot [array] -or @($rows).Count -gt 4){throw 'inventory-page'}
+        $next=0
+        if($response.Headers.Contains('Link')){
+            $links=@($response.Headers.GetValues('Link'))
+            foreach($line in $links){$next+=([regex]::Matches($line,';\s*rel="next"')).Count}
+        }
+        if($next -gt 1 -or ($next -eq 1 -and @($rows).Count -ne 4)){throw 'inventory-pagination'}
+        return [pscustomobject]@{Rows=$rows;HasNext=(@($rows).Count -eq 4)}
+    }catch{throw 'Runner exact authenticated release read refused.'}
+    finally{if($null -ne $response){$response.Dispose()};$request.Dispose()}
+}
+
+function Get-CafeRunnerInventoryState([long]$ExpectedId,[string]$Token,[Net.Http.HttpClient]$Client){
+    $seen=@{};$matching=@()
+    for($page=1;$page -le 100;$page++){
+        $reply=Get-CafeRunnerReleaseReply "releases?per_page=4&page=$page" $Token $Client
+        foreach($r in $reply.Rows){
+            if(-not (Test-CafeRunnerExactId $r.id) -or $r.tag_name -isnot [string] -or $r.tag_name -cnotmatch '\A[^\s]+\z' -or $seen.ContainsKey([long]$r.id)){throw 'Runner release inventory ambiguous.'}
+            $seen[[long]$r.id]=$true
+            if($ExpectedId -gt 0 -and $r.id -eq $ExpectedId -and $r.tag_name -cne $script:RunnerTag){throw 'Runner exact destination changed.'}
+            if($r.tag_name -ceq $script:RunnerTag){$matching+=@([long]$r.id)}
+        }
+        if(-not $reply.HasNext){
+            if($ExpectedId -eq 0 -and $matching.Count -eq 0){return 'Exact'}
+            if($ExpectedId -gt 0 -and $matching.Count -eq 0){return 'MissingExpected'}
+            if($ExpectedId -gt 0 -and $matching.Count -eq 1 -and $matching[0] -eq $ExpectedId){return 'Exact'}
+            throw 'Runner release destination occupied or ambiguous.'
+        }
+    }
+    throw 'Runner release inventory exceeded bounded pagination.'
+}
+
+function Assert-CafeRunnerExactTag([string]$Tag,[string]$Source,[string]$Token,[Net.Http.HttpClient]$Client){
+    if($Tag -cnotin @($script:RunnerTag,$script:Runner017Tag)){throw 'Runner tag route refused.'}
+    $r=Get-CafeRunnerReleaseReply "git/ref/tags/$Tag" $Token $Client
+    if(-not (Test-CafeRunnerExactString $r.ref "refs/tags/$Tag") -or -not (Test-CafeRunnerExactString $r.object.type 'commit') -or
+       -not (Test-CafeRunnerExactString $r.object.sha $Source)){throw 'Runner exact tag source differs.'}
+}
+
+function Assert-CafeRunnerReleaseRow($Row,[long]$Id,[string]$Tag,[string]$Source,[bool]$Draft,$Pins){
+    if(-not (Test-CafeRunnerExactId $Row.id) -or $Row.id -ne $Id -or -not (Test-CafeRunnerExactString $Row.tag_name $Tag) -or
+       -not (Test-CafeRunnerExactString $Row.target_commitish $Source) -or $Row.draft -isnot [bool] -or $Row.draft -ne $Draft -or
+       $Row.prerelease -isnot [bool] -or $Row.prerelease -or $Row.immutable -isnot [bool] -or $Row.immutable -eq $Draft -or
+       ($Draft -and $null -ne $Row.published_at) -or (-not $Draft -and ($Row.published_at -isnot [string] -or $Row.published_at -cnotmatch '\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\z')) -or
+       $Row.assets -isnot [array] -or @($Row.assets).Count -ne $Pins.Count){throw 'Runner exact release row differs.'}
+    if($Tag -ceq $script:Runner017Tag -and $Row.published_at -cne '2026-12-26T21:06:12Z'){throw 'Runner prior publication timestamp differs.'}
+    $seen=@{};$ids=@{}
+    foreach($asset in $Row.assets){
+        if($asset.name -isnot [string] -or $asset.name -cnotin @($Pins.Keys) -or $seen.ContainsKey($asset.name) -or
+           -not (Test-CafeRunnerExactId $asset.id) -or $ids.ContainsKey([long]$asset.id)){throw 'Runner exact asset inventory differs.'}
+        $pin=$Pins[$asset.name]
+        if($asset.id -ne $pin.Id -or -not (Test-CafeRunnerExactId $asset.size) -or $asset.size -ne $pin.Size -or
+           -not (Test-CafeRunnerExactString $asset.state 'uploaded') -or -not (Test-CafeRunnerExactString $asset.digest ('sha256:'+$pin.Hash))){throw 'Runner exact asset pin differs.'}
+        $seen[$asset.name]=$true;$ids[[long]$asset.id]=$true
+    }
+}
+
+function Assert-CafeRunnerAssetBytes([long]$Id,[long]$Size,[string]$Hash,[string]$Token,[Net.Http.HttpClient]$Client){
+    if($Id -lt 1 -or $Size -lt 1 -or $Size -gt 4MB -or -not (Test-CafeRunnerExactSha $Hash)){throw 'Runner numeric asset coordinates refused.'}
+    Assert-CafeRunnerReviewBearer $Token
+    $request=[Net.Http.HttpRequestMessage]::new([Net.Http.HttpMethod]::Get,[Uri]("https://api.github.com/repos/fabjoncela/Cs-script/releases/assets/$Id"))
+    $response=$null;$redirect=$null;$download=$null
+    try{
+        $request.Headers.Authorization=[Net.Http.Headers.AuthenticationHeaderValue]::new('Bearer',$Token)
+        $request.Headers.UserAgent.ParseAdd('CafeLauncher-Retained-Runner-Publisher')
+        $request.Headers.Accept.ParseAdd('application/octet-stream')
+        $request.Headers.Add('X-GitHub-Api-Version','2022-11-28')
+        $response=$Client.SendAsync($request,[Net.Http.HttpCompletionOption]::ResponseContentRead).GetAwaiter().GetResult()
+        if([int]$response.StatusCode -eq 302){
+            $uri=$response.Headers.Location
+            if($null -eq $uri -or -not $uri.IsAbsoluteUri -or $uri.Scheme -cne 'https' -or $uri.Port -ne 443 -or
+               $uri.Host -cnotin @('release-assets.githubusercontent.com','objects.githubusercontent.com') -or
+               $uri.UserInfo -or $uri.Fragment){throw 'asset-redirect'}
+            # The signed HTTPS asset redirect receives no GitHub bearer.
+            $redirect=[Net.Http.HttpRequestMessage]::new([Net.Http.HttpMethod]::Get,$uri)
+            $redirect.Headers.UserAgent.ParseAdd('CafeLauncher-Retained-Runner-Publisher')
+            $download=$Client.SendAsync($redirect,[Net.Http.HttpCompletionOption]::ResponseContentRead).GetAwaiter().GetResult()
+        }else{$download=$response}
+        if([int]$download.StatusCode -ne 200){throw 'asset-status'}
+        $bytes=$download.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult()
+        if($bytes.Length -ne $Size -or (Get-CafeRunnerReviewSha256 $bytes) -cne $Hash){throw 'asset-pin'}
+    }catch{throw 'Runner numeric asset byte readback refused.'}
+    finally{
+        if($null -ne $download -and -not [object]::ReferenceEquals($download,$response)){$download.Dispose()}
+        if($null -ne $response){$response.Dispose()};if($null -ne $redirect){$redirect.Dispose()};$request.Dispose()
+    }
+}
+
+function Assert-CafeRunnerLatest017([string]$Token,[Net.Http.HttpClient]$Client){
+    $r=Get-CafeRunnerReleaseReply 'releases/latest' $Token $Client
+    Assert-CafeRunnerReleaseRow $r $script:Runner017Id $script:Runner017Tag $script:Runner017Source $false $script:Runner017Pins
+    Assert-CafeRunnerExactTag $script:Runner017Tag $script:Runner017Source $Token $Client
+}
+function Assert-CafeRunnerPublicationGate($RunId,[string]$PublisherSource,[string]$Token,[Net.Http.HttpClient]$Client){
+    $g=Get-CafeRunnerProviderObservationWithClient $true $RunId $PublisherSource $Token $Client
+    if($g.Status -cne 'FreshProviderProtectionObserved' -or -not $g.SupportedFieldsObserved){throw 'Runner actual protected provider evidence refused.'}
+}
+function Assert-CafeRunnerBundlePins($Bundle){
+    if($null -eq $Bundle -or $Bundle.ReceiptSha256 -cne $script:Runner018ReceiptSha -or $Bundle.Source -cne $script:Runner018Source -or
+       $Bundle.BuildRunId -ne 52159625225L -or $Bundle.ArtifactId -ne 17996340348L -or $Bundle.ArtifactBytes -ne 35932L -or
+       $Bundle.ArtifactSha256 -cne 'b5a4d858806f2ffd38298bd1dfec5ff53d68b097eca84b65eb530670bc160a56' -or $Bundle.Files.Count -ne 4){throw 'Runner exact retained bundle differs.'}
+    foreach($name in $script:Runner018Pins.Keys){
+        $p=$script:Runner018Pins[$name];$f=$Bundle.Files[$name]
+        if($null -eq $f -or $f.Size -ne $p.Size -or $f.Hash -cne $p.Hash -or $f.Stream -isnot [IO.FileStream]){throw 'Runner exact retained file differs.'}
+        $bytes=Read-CafeRunnerHeldReviewFile $f.Stream 1 4MB
+        if($bytes.Length -ne $p.Size -or (Get-CafeRunnerReviewSha256 $bytes) -cne $p.Hash){throw 'Runner exact retained bytes changed.'}
+    }
+}
+
+# No transport injection is exposed by the protected wrapper. The module-
+# private WithClients lane is for disposable native fixture only.
+function Invoke-CafeRunner018TransactionWithClients($Bundle,$RunId,[string]$PublisherSource,[string]$PolicyToken,[string]$ReleaseToken,[Net.Http.HttpClient]$Client,[Net.Http.HttpClient]$AssetClient){
+    $id=0L;$pins=[ordered]@{}
+    Assert-CafeRunnerLatest017 $ReleaseToken $Client
+    foreach($p in $script:Runner017Pins.Values){Assert-CafeRunnerAssetBytes $p.Id $p.Size $p.Hash $ReleaseToken $AssetClient}
+    if($null -ne (Get-CafeRunnerReleaseReply "releases/tags/$script:RunnerTag" $ReleaseToken $Client -Missing) -or
+       $null -ne (Get-CafeRunnerReleaseReply "git/ref/tags/$script:RunnerTag" $ReleaseToken $Client -Missing) -or
+       (Get-CafeRunnerInventoryState 0 $ReleaseToken $Client) -cne 'Exact'){throw 'Runner destination already exists or uncertain.'}
+    Assert-CafeRunnerPublicationGate $RunId $PublisherSource $PolicyToken $Client
+    $null=Invoke-CafeRunnerReviewMutationWithClient 'CreateTag' $null $script:Runner018Source '' $null $ReleaseToken $Client
+    Assert-CafeRunnerExactTag $script:RunnerTag $script:Runner018Source $ReleaseToken $Client
+    Assert-CafeRunnerLatest017 $ReleaseToken $Client
+    if($null -ne (Get-CafeRunnerReleaseReply "releases/tags/$script:RunnerTag" $ReleaseToken $Client -Missing) -or
+       (Get-CafeRunnerInventoryState 0 $ReleaseToken $Client) -cne 'Exact'){throw 'Runner draft destination uncertain.'}
+    Assert-CafeRunnerPublicationGate $RunId $PublisherSource $PolicyToken $Client
+    $r=Invoke-CafeRunnerReviewMutationWithClient 'CreateDraft' $null $script:Runner018Source '' $null $ReleaseToken $Client
+    $id=[long]$r.Id
+    # Only the newly returned pristine own draft may briefly be absent from
+    # the paginated list. Four read-only observations, never retry a write.
+    for($i=0;$i -lt 4;$i++){
+        $row=Get-CafeRunnerReleaseReply "releases/$id" $ReleaseToken $Client
+        Assert-CafeRunnerReleaseRow $row $id $script:RunnerTag $script:Runner018Source $true $pins
+        $inventory=Get-CafeRunnerInventoryState $id $ReleaseToken $Client
+        if($inventory -ceq 'Exact'){break}
+        if($inventory -cne 'MissingExpected' -or $i -eq 3){throw 'Runner new draft did not appear in bounded inventory.'}
+        Start-Sleep -Seconds 2
+    }
+    foreach($name in $script:RunnerNames){
+        Assert-CafeRunnerLatest017 $ReleaseToken $Client
+        Assert-CafeRunnerExactTag $script:RunnerTag $script:Runner018Source $ReleaseToken $Client
+        if((Get-CafeRunnerInventoryState $id $ReleaseToken $Client) -cne 'Exact'){throw 'Runner draft inventory changed.'}
+        Assert-CafeRunnerReleaseRow (Get-CafeRunnerReleaseReply "releases/$id" $ReleaseToken $Client) $id $script:RunnerTag $script:Runner018Source $true $pins
+        Assert-CafeRunnerPublicationGate $RunId $PublisherSource $PolicyToken $Client
+        $file=$Bundle.Files[$name]
+        $asset=Invoke-CafeRunnerReviewMutationWithClient 'Upload' $id '' $name $file $ReleaseToken $Client
+        $pins[$name]=@{Id=[long]$asset.Id;Size=$file.Size;Hash=$file.Hash}
+        Assert-CafeRunnerReleaseRow (Get-CafeRunnerReleaseReply "releases/$id" $ReleaseToken $Client) $id $script:RunnerTag $script:Runner018Source $true $pins
+        Assert-CafeRunnerAssetBytes $asset.Id $file.Size $file.Hash $ReleaseToken $AssetClient
+    }
+    Assert-CafeRunnerLatest017 $ReleaseToken $Client
+    Assert-CafeRunnerExactTag $script:RunnerTag $script:Runner018Source $ReleaseToken $Client
+    if((Get-CafeRunnerInventoryState $id $ReleaseToken $Client) -cne 'Exact'){throw 'Runner draft inventory changed.'}
+    Assert-CafeRunnerReleaseRow (Get-CafeRunnerReleaseReply "releases/$id" $ReleaseToken $Client) $id $script:RunnerTag $script:Runner018Source $true $pins
+    Assert-CafeRunnerPublicationGate $RunId $PublisherSource $PolicyToken $Client
+    $null=Invoke-CafeRunnerReviewMutationWithClient 'PublishNonLatest' $id '' '' $null $ReleaseToken $Client
+    Assert-CafeRunnerReleaseRow (Get-CafeRunnerReleaseReply "releases/$id" $ReleaseToken $Client) $id $script:RunnerTag $script:Runner018Source $false $pins
+    foreach($p in $pins.Values){Assert-CafeRunnerAssetBytes $p.Id $p.Size $p.Hash $ReleaseToken $AssetClient}
+    Assert-CafeRunnerExactTag $script:RunnerTag $script:Runner018Source $ReleaseToken $Client
+    Assert-CafeRunnerLatest017 $ReleaseToken $Client
+    if((Get-CafeRunnerInventoryState $id $ReleaseToken $Client) -cne 'Exact'){throw 'Runner immutable target inventory changed.'}
+    Assert-CafeRunnerPublicationGate $RunId $PublisherSource $PolicyToken $Client
+    $null=Invoke-CafeRunnerReviewMutationWithClient 'MakeLatest' $id '' '' $null $ReleaseToken $Client
+    Assert-CafeRunnerReleaseRow (Get-CafeRunnerReleaseReply 'releases/latest' $ReleaseToken $Client) $id $script:RunnerTag $script:Runner018Source $false $pins
+    Assert-CafeRunnerExactTag $script:RunnerTag $script:Runner018Source $ReleaseToken $Client
+    Assert-CafeRunnerReleaseRow (Get-CafeRunnerReleaseReply "releases/$script:Runner017Id" $ReleaseToken $Client) $script:Runner017Id $script:Runner017Tag $script:Runner017Source $false $script:Runner017Pins
+    foreach($p in $pins.Values){Assert-CafeRunnerAssetBytes $p.Id $p.Size $p.Hash $ReleaseToken $AssetClient}
+    return [pscustomobject]@{Status='ImmutableRunnerLatestReadbackVerified';ReleaseId=$id;Source=$script:Runner018Source;Assets=$pins}
+}
+function Invoke-CafeRunner018ProtectedTransaction($Bundle,$RunId,[string]$PublisherSource,[string]$PolicyReadToken,[string]$ReleaseToken){
+    if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+       $env:GITHUB_REPOSITORY -cne 'fabjoncela/Cs-script' -or $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or
+       $env:GITHUB_REF -cne 'refs/heads/main' -or $env:GITHUB_WORKFLOW_REF -cne 'fabjoncela/Cs-script/.github/workflows/web-runner-retained-publish.yml@refs/heads/main' -or
+       $env:GITHUB_ACTOR -cne 'github-actions[bot]' -or $env:GITHUB_TRIGGERING_ACTOR -cne 'github-actions[bot]' -or
+       $env:GITHUB_RUN_ATTEMPT -cne '1' -or $env:CAFE_RUNNER_PUBLISH_ENABLED -cne 'true' -or
+       -not (Test-CafeRunnerExactId $RunId) -or $env:GITHUB_RUN_ID -cne [string]$RunId -or
+       $env:GITHUB_SHA -cne $PublisherSource -or $PublisherSource -cnotmatch '\A[a-f0-9]{40}\z' -or
+       $PolicyReadToken -ceq $ReleaseToken){throw 'Runner protected exact publication route refused.'}
+    Assert-CafeRunnerReviewBearer $PolicyReadToken;Assert-CafeRunnerReviewBearer $ReleaseToken
+    Assert-CafeRunnerBundlePins $Bundle
+    $client=New-CafeRunnerReviewClient
+    $assetClient=New-CafeRunnerReviewClient;$assetClient.MaxResponseContentBufferSize=4MB
+    try{return Invoke-CafeRunner018TransactionWithClients $Bundle $RunId $PublisherSource $PolicyReadToken $ReleaseToken $client $assetClient}
+    finally{$client.Dispose();$assetClient.Dispose()}
+}
+
+# There is deliberately no exported transport or mutation entry.
+# Module privacy is not a security boundary; only the exact independently
+# admitted protected workflow may call the fixed transaction with real tokens.
 Export-ModuleMember -Function @()
