@@ -16,6 +16,7 @@ on:
       - 'launcher/control-center/native/Test-InstalledSelectionPathFence.ps1'
       - 'launcher/control-center/*StatusOnlyHolder*.ps1'
       - 'launcher/control-center/*StatusOnlyHolder*.psm1'
+      - 'launcher/control-center/*CafeCenterAttendedHostReview.ps1'
   workflow_dispatch:
     inputs:
       approved_source_sha:
@@ -82,6 +83,9 @@ jobs:
       - name: Separate holder attended admission source surface (no actual owner)
         shell: powershell
         run: ./launcher/control-center/Test-CafeCenterStatusOnlyHolderAdmissionReview.ps1
+      - name: Genuine standard attended WinPS module bootstrap fixture (no owner)
+        shell: powershell
+        run: ./launcher/control-center/Test-CafeCenterAttendedHostReview.ps1
   holder-candidate:
     # Source closure only. No native owner proof invocation, no launch,
     # registration, shortcut, release or installer.

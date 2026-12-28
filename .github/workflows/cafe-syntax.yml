@@ -23,6 +23,7 @@ on:
       - 'home-remote/**'
       - 'launcher/managed/**'
       - 'tools/Test-StartupApiTimings.ps1'
+      - 'tools/Test-CafeSplashVisual.ps1'
       - 'tools/Test-CafeStartupProfileRefresh.ps1'
       - 'tools/Test-CafeManagedStartupProfileWorker.ps1'
       - 'tools/Test-CafeCoreLazyToolsTab.ps1'
@@ -191,6 +192,7 @@ jobs:
         shell: powershell
         run: |
           & "$env:GITHUB_WORKSPACE\tools\Test-StartupApiTimings.ps1"
+          & "$env:GITHUB_WORKSPACE\tools\Test-CafeSplashVisual.ps1"
           & "$env:GITHUB_WORKSPACE\tools\Test-CafeStartupProfileRefresh.ps1"
       - name: Test exact generated Home startup worker and shared native transport
         if: needs.plan.outputs.mode != 'docs'
@@ -211,6 +213,10 @@ jobs:
         shell: powershell
         run: |
           & "$env:GITHUB_WORKSPACE\tools\Test-ContextFreshness.ps1"
+      - name: Check fixed developer command wrapper (disposable only)
+        if: needs.plan.outputs.mode != 'docs'
+        shell: powershell
+        run: ./tools/Test-DevCommands.ps1
       - name: Check embedded PowerShell syntax and Windows line endings
         if: needs.plan.outputs.mode != 'docs'
         shell: powershell

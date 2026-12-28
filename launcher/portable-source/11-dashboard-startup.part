@@ -983,9 +983,6 @@ function Update-CafeDashboardActionCardObservation {
     }
 }
 function Test-CafeDashboardSuccessCompletionPresented($Result,[string]$CardAction,$CardContext,[string]$CardSummary){
-    # Only successful local Managed Cafe Do All or Repeek may omit the
-    # information dialog, and only if the action's own card rendered its
-    # result. Preserve warnings, failed/skipped/partial/unknown and portable UI.
     try{
         if($CardAction -cnotin @('DoAll','Repeek') -or $Result.state -cne 'COMPLETED' -or
            $Result.result.data.executionOutcomeKnown -isnot [bool] -or -not $Result.result.data.executionOutcomeKnown -or
@@ -994,15 +991,10 @@ function Test-CafeDashboardSuccessCompletionPresented($Result,[string]$CardActio
         $steps=@($Result.result.steps)
         $expected=@('Steam session','FACEIT verification','Apply Profile','Game Graphics','Play + Settings')
         if($CardAction -ceq 'DoAll'){
-            # PhysX is deliberately disabled. Its exact informational notice
-            # remains fully visible in the card and logs. Any unexpected
-            # completion warning or unverified FACEIT notice stays a dialog.
             $plain='Do All completed in order: Apply Profile, Game Graphics, then Play + Settings.'
             if($Result.result.summary -cnotin @($plain,($plain+' Automatic PhysX selection was skipped; the current setting was left unchanged.'))){return $false}
         }else{
             $expected=@('Set up Repeek')
-            # Exit 40 also reports COMPLETED, but its settings-tab closure
-            # warning still needs the existing dialog. Only 0/41 are clean.
             if($Result.result.summary -cnotin @(
                 'Repeek ready. General and Match Ready are both enabled. No separate settings tab was opened.',
                 'Repeek ready. Both switches are enabled, and the settings tab opened by rdyrepeek was closed.'
@@ -1584,7 +1576,7 @@ $startupTimer.Add_Tick({
     Start-CafeInitialProfileRefresh
     Start-CafeLauncherUpdateCheckAsync
 })
-$form.Add_Paint({if($null -eq [CafeTimingTrace]::DashboardReadyMs){[CafeTimingTrace]::MarkDashboardReady();$startupTimer.Start()}})
+$form.Add_Paint({if($null -eq [CafeTimingTrace]::DashboardReadyMs){[CafeTimingTrace]::MarkDashboardReady();Close-CafeSplash;$startupTimer.Start()}})
 if($env:CAFE_STARTUP_STAGE_MARKERS -ceq '1'){$form.Add_Paint({Write-CafeStageMarker FirstPaint})}
 $form.Add_Shown({
     Complete-CafeTimingOperation -Id $script:CafeLauncherInitializationTimingId -Outcome 'Success'
@@ -1595,5 +1587,6 @@ if(Test-Path Function:Start-CafeGitHubCoreBackgroundUpdateBanner){$form.Add_Show
 Complete-CafeTimingOperation -Id $script:DashboardFinalizationTimingId -Outcome 'Success'
 Write-CafeStageMarker 'FormConstructed'
 try{[void]$form.ShowDialog()}finally{
+    Close-CafeSplash
     if(Get-Variable CafeStageStream -Scope Script -EA Ignore){try{$script:CafeStageStream.Dispose()}catch{}}
 }

@@ -35,10 +35,38 @@ Start with [architecture and maintenance](docs/CAFE-MAINTENANCE.md) for ownershi
 ## Developer command reference
 
 Run in the **Cs-script repository root**, using Windows PowerShell 5.1 for
-PowerShell fixtures (not PowerShell 7). These are existing commands, not a
-new wrapper. Select the tests for the changed component rather than running
+PowerShell fixtures (not PowerShell 7). The fixed dev.ps1 wrapper reuses the
+existing commands below. Select the tests for the changed component rather than running
 unrelated suites repeatedly. Stop on nonzero exit, inspect the actual
 failure, and keep source/fixture/build/published/installed evidence separate.
+
+**Short wrapper commands (no prompts or operational authority):**
+
+```powershell
+.\dev.ps1 help
+.\dev.ps1 check
+.\dev.ps1 status
+.\dev.ps1 status -Online
+.\dev.ps1 test -Component Portable
+.\dev.ps1 test -Component Home
+.\dev.ps1 build -Component Runner
+.\dev.ps1 release
+.\dev.ps1 release -Online
+```
+
+The default check is local: CRLF-aware Git diff, exact working/staged canonical
+source and embedded packer parity, context freshness and PowerShell source checks. Status uses the local known origin/main ref;
+explicit Online refreshes that tracking ref and reads GitHub. Release is
+only the managed plan and portable version dry-run (Online adds read-only
+release metadata). Build accepts Runner only and returns an unsigned unique
+TEMP output; Core/Home require their separate verified build workflow. Test
+requires a component from help and runs the fixed relevant existing fixtures.
+No command publishes, installs, starts Cafe, creates a release tag or
+dispatches a workflow. Online commands require an already authorized gh.exe
+on PATH; they do not ask for or expose credentials. Use
+tools/Test-DevCommands.ps1 for the actual local wrapper fixture.
+
+Direct commands remain available when a narrower underlying test is useful.
 
 **Check the checkout and generated metadata:**
 
@@ -50,6 +78,10 @@ git log -1 --oneline origin/main
 git diff --stat origin/main...HEAD
 git -c core.whitespace=cr-at-eol diff --check
 git -c core.whitespace=cr-at-eol diff --cached --check
+py -B tools/cafe_portable_source.py check
+py -B tools/cafe_portable_source.py check --index
+py -B shared-features/pack_sources.py --check
+py -B shared-features/pack_sources.py --check-index
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Update-Context.ps1 -Check
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-ContextFreshness.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-CafePowerShellReservedWrites.ps1
@@ -312,6 +344,10 @@ Web runner v0.7.1 adds per-user Windows Installed apps metadata (display name, p
 The four web actions use one immutable primary-backend profile/graphics/CFG history bundle and fail closed on unresolved local edits or stale revisions. Web Apply Profile does not require Steam to be signed in: it accepts Steam account ID 0, while requiring the Steam executable, one uniquely detected CS2 installation, and a validated CFG directory. Before CFG installation it rechecks the Steam session state and pinned CS2 target; the selected profile CFG is shared by that CS2 installation rather than stored under one Steam account. Apply Graphics remains account-specific and requires an active Steam account to select that account's cs2_video.txt. When LaunchApps is enabled, Apply Profile uses the shared Launch-ProfileApps routine to start Steam and FACEIT, open matchmaking and the configured profile site, and open Mouse Pointer Options; it skips G HUB to protect the applied live DPI. Apply Graphics does not launch those apps. Play + Settings uses the existing pinned CFG installation and Steam launch safeguards. See the current Do All workflow below for FACEIT verification and recovery. The live detector and screenshot sample were verified on this workstation. On 2026-12-16, the full Do All chain was exercised live: Apply Profile, Game Graphics, and Play + Settings all ran in order and CS2 launched. Game Graphics and launch succeeded; Apply Profile returned PARTIAL because NVIDIA PhysX selection and scaling override still require manual confirmation. Do All preserves the names of partial substeps in its result and avoids implying that CS2 failed to start. Cafe-PC variation remains untested. The verified graphics loader, web progress, pinned helper verification, structured results, stop control, and interrupted-result safeguards remain shared with the individual web actions. The web page uses the self-installing runner, which registers cafelauncher:// for the current Windows account without admin rights. Reset-protected cafe PCs still need staff provisioning in the saved image or maintenance cycle. Automated tests use mocks and do not launch FACEIT, Steam, or CS2; production HTTPS, protocol activation, Deep Freeze persistence, and cafe-PC action parity remain unverified. Keep ordinary double-click behavior unchanged.
 
 Use this map to locate the implementation and focused test. The full verification command list is below.
+
+## Lightweight Cafe opening logo (review source)
+
+The [FC splash review](docs/PORTABLE-FC-SPLASH-REVIEW.md) uses a single static ring/wordmark drawn on the existing desktop UI thread after verified dispatch, before the existing main window. No new process, artificial wait, animation timer or action/test/headless popup. The existing measured main first Paint remains the handoff; managed verification is unchanged. Actual startup latency reduction is not claimed.
 
 ## Managed Cafe local action status card (review source)
 
@@ -899,7 +935,7 @@ Before any admission, audit of the genuinely verified build-only status-only hos
 
 The corrected verified status-only Center host run 52347880785 passed actual independent proof and reflection-only 21-row corrected-call inspection, not a live trial. The separate [status-only holder review](launcher/control-center/STATUS-ONLY-HOLDER.md) pins and verifies the real external companion/host/manifest/plan proofs, displays only independently observed installed versions and Unknown live health on a bounded read-only native check. Actual disposable genuine-proof form and tamper refusal passed, no owner native check. Holder own attestation and separately attended admission/shortcut must preserve the canonical selected shortcut and .19 rollback; no installed change.
 
-The separately attested read-only holder run 52353135669 is genuine; [attended separate holder admission/rollback review](launcher/control-center/STATUS-ONLY-ADMISSION.md) verifies five exact subjects, stages only the new holder digest slot and distinct verified shortcut under existing local idle/scope fences, and removes only that original link by native identity on attended rollback. Actual disposable real-artifact/COM stage and rollback passed; canonical .19 Switch/rollback and actual paired status observation remain separately authorized, not performed.
+The separately attested read-only holder run 52353135669 is genuine; [attended separate holder admission/rollback review](launcher/control-center/STATUS-ONLY-ADMISSION.md) verifies five exact subjects, stages only the new holder digest slot and distinct verified shortcut under existing local idle/scope fences, and removes only that original link by native identity on attended rollback. Actual disposable real-artifact/COM stage and rollback passed; canonical .19 Switch/rollback and actual paired status observation remain separately authorized, not performed. The first visible attended shell safely deferred before consent at the unavailable controller SHA command; a second diagnostic also deferred, no live changes. A process-only fixed-system WinPS 5.1 module bootstrap is reviewed separately to restore genuine standard SHA/Authenticode/JSON command resolution; no machine-wide module-path change or weakened verification.
 
 ### Deferred TODO #19-25: Control Center reliability, diagnostics and UX
 

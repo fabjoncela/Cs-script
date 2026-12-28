@@ -2,7 +2,6 @@ function Find-App {
     param([string[]]$Paths)
     foreach ($path in $Paths) {
         if(-not $path){continue}
-        # Optional app candidates must not leave an error in the desktop runspace.
         try{if((Test-Path -LiteralPath $path -PathType Leaf -ErrorAction Stop) -and [IO.File]::Exists($path)){return $path}}catch{}
     }
     return $null
@@ -2280,8 +2279,6 @@ function Apply-NvidiaGamingSettings {
     }
 
     Write-Log "NVIDIA Performance-equivalent values were requested through the global driver profile; select the actual preview slider manually if the radio control must also show Performance."
-    # Temporarily disabled until active NVIDIA selection can be verified.
-    # No PhysX registry writes, helper elevation, GPU lookup or UI action.
     Write-Log 'NVIDIA PhysX automation is temporarily disabled. Current PhysX setting was left unchanged.' 'INFO'
     Set-RunOutcome -Run $runName -Setting 'PhysX processor' -Requested 'Auto-select (recommended)' -Target 'NVIDIA Control Panel > Configure Surround, PhysX' -Status SKIPPED -Reason PhysXAutomationDisabled -Detail 'Automatic PhysX selection is temporarily disabled; the current setting was left unchanged.'
     Write-Log "Still manual: Adjust desktop size and position -> enable override scaling mode set by games and programs."
