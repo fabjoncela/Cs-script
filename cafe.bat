@@ -7085,6 +7085,15 @@ function Get-ProfileGraphicsHistory {
     }catch{Write-Log ('Graphics history cache warning for '+$ProfileName+': '+$_.Exception.Message) 'WARN'}
     return @($versions.ToArray())
 }
+function Test-CafeHistoryUiSelection($Choice) {
+    $rows=$Choice.Tag
+    $index=$Choice.SelectedIndex
+    if($rows -isnot [object[]] -or $rows.Count -lt 1 -or $rows.Count -ne $Choice.Items.Count -or $index -lt 0 -or $index -ge $rows.Count){return $false}
+    foreach($row in $rows){
+        if($null -eq $row -or -not $row.PSObject.Properties['Revision'] -or $row.Revision -isnot [int] -or $row.Revision -lt 1){return $false}
+    }
+    return $true
+}
 function Set-CafeGraphicsHistoryUi {
     param([Parameter(Mandatory=$true)][System.Collections.IDictionary]$Context,[object[]]$Versions=@(),[string]$ErrorMessage='',[switch]$NoHistory)
     $historyChoice=$Context['HistoryChoice'];$loadButton=$Context['LoadButton'];$restoreButton=$Context['RestoreButton'];$statusLabel=$Context['StatusLabel']
@@ -7097,9 +7106,9 @@ function Set-CafeGraphicsHistoryUi {
     if($ErrorMessage){
         $statusLabel.Text=('History load failed: '+$ErrorMessage)
         $statusLabel.ForeColor=[System.Drawing.Color]::FromArgb(255,190,105)
-        $available=@($historyChoice.Tag)
-        $historyChoice.Enabled=($available.Count -gt 0)
-        $restoreButton.Enabled=($available.Count -gt 0)
+        $available=Test-CafeHistoryUiSelection $historyChoice
+        $historyChoice.Enabled=$available
+        $restoreButton.Enabled=$available
     }else{
         $historyChoice.Items.Clear()
         $historyChoice.Tag=[object[]]$Versions
@@ -7136,7 +7145,7 @@ function Set-CafeProfileHistoryUi {
     }
     if($ErrorMessage){
         $status.Text=('Profile/CFG history load failed: '+$ErrorMessage)
-        $available=@($choice.Tag);$choice.Enabled=($available.Count -gt 0);$restore.Enabled=($available.Count -gt 0)
+        $available=Test-CafeHistoryUiSelection $choice;$choice.Enabled=$available;$restore.Enabled=$available
     }else{
         $choice.Items.Clear();$choice.Tag=[object[]]$Versions
         if($Versions.Count -eq 0){
@@ -10464,6 +10473,7 @@ function Show-ProfileEditor {
     $scalingChoice=New-EditorTabChoice -Grid $cs2Grid -Title 'Stretch / scaling' -Column 0 -Row 24 -Labels @('Stretch to fill','Keep aspect ratio','Center without scaling') -Values @('2','5','3') -SelectedValue ([string]$graphicsPreset.ScalingMode)
     $historyChoice=New-Object CafeEditorScrollComboBox
     $historyChoice.DropDownStyle='DropDownList'
+    $historyChoice.Tag=[object[]]@()
     [void]$historyChoice.Items.Add('Load history first')
     $historyChoice.SelectedIndex=0
     $historyChoice.Enabled=$false
@@ -10641,6 +10651,7 @@ function Show-ProfileEditor {
                 $profileForHistory=[string]$request['ProfileName']
                 try{
                     if($null -eq $historyDialog -or $historyDialog.IsDisposed -or $historyDialog.Disposing){return}
+                    if($eventArgs.Cancelled){throw 'History load was canceled.'}
                     if($eventArgs.Error){throw $eventArgs.Error}
                     if($sender.RateLimitRemaining){
                         Set-CafeGitHubRateLimitDisplay -Remaining ([string]$sender.RateLimitRemaining) `
@@ -10676,15 +10687,16 @@ function Show-ProfileEditor {
         }catch{
             $historyState.Worker=$null
             $loadHistory.Enabled=$true
-            $available=@($historyChoice.Tag)
-            $historyChoice.Enabled=($available.Count -gt 0)
-            $restoreHistory.Enabled=($available.Count -gt 0)
+            $available=Test-CafeHistoryUiSelection $historyChoice
+            $historyChoice.Enabled=$available
+            $restoreHistory.Enabled=$available
             $status.Text=('Could not start history load: '+$_.Exception.Message)
             $status.ForeColor=[System.Drawing.Color]::FromArgb(255,190,105)
         }
     }.GetNewClosure())
     $restoreHistory.Add_Click({
         try{
+            if(-not(Test-CafeHistoryUiSelection $historyChoice)){throw 'Select an earlier graphics version first.'}
             $versions=@($historyChoice.Tag)
             $selectedIndex=[int]$historyChoice.SelectedIndex
             if($selectedIndex -lt 0 -or $selectedIndex -ge $versions.Count){throw 'Select an earlier graphics version first.'}
@@ -10865,6 +10877,7 @@ function Show-ProfileEditor {
                 $historyDialog=$request['Dialog'];$profileForHistory=[string]$request['ProfileName']
                 try{
                     if($null -eq $historyDialog -or $historyDialog.IsDisposed -or $historyDialog.Disposing){return}
+                    if($eventArgs.Cancelled){throw 'History load was canceled.'}
                     if($eventArgs.Error){throw $eventArgs.Error}
                     if($sender.ErrorText){throw ([System.Exception]::new([string]$sender.ErrorText))}
                     $versions=@(ConvertFrom-CafeBackendProfileHistory -ProfileName $profileForHistory -ResponseJson ([string]$sender.ResultText))
@@ -10885,13 +10898,14 @@ function Show-ProfileEditor {
             $worker.RunWorkerAsync($historyUri)
         }catch{
             $profileHistoryState.Worker=$null;$loadProfileHistory.Enabled=$true
-            $available=@($profileHistoryChoice.Tag);$profileHistoryChoice.Enabled=($available.Count -gt 0);$restoreProfileHistory.Enabled=($available.Count -gt 0)
+            $available=Test-CafeHistoryUiSelection $profileHistoryChoice;$profileHistoryChoice.Enabled=$available;$restoreProfileHistory.Enabled=$available
             $profileHistoryStatus.Text=('Could not start profile history load: '+$_.Exception.Message)
             $profileHistoryStatus.ForeColor=[System.Drawing.Color]::FromArgb(255,190,105)
         }
     }.GetNewClosure())
     $restoreProfileHistory.Add_Click({
         try{
+            if(-not(Test-CafeHistoryUiSelection $profileHistoryChoice)){throw 'Select an earlier profile/CFG save first.'}
             $versions=@($profileHistoryChoice.Tag);$selectedIndex=[int]$profileHistoryChoice.SelectedIndex
             if($selectedIndex -lt 0 -or $selectedIndex -ge $versions.Count){throw 'Select an earlier profile/CFG save first.'}
             $version=$versions[$selectedIndex];$revision=[int]$version.Revision

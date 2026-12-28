@@ -12,7 +12,7 @@ $source=[string]::Join([Environment]::NewLine,[string[]]$lines[($marker+1)..($li
 $tokens=$null;$errors=$null
 $ast=[Management.Automation.Language.Parser]::ParseInput($source,[ref]$tokens,[ref]$errors)
 if(@($errors).Count){throw ('Launcher syntax error: '+$errors[0].Message)}
-foreach($name in @('Expand-CafeFeatureSource','ConvertTo-CafeGraphicsPreset','Initialize-CafeGraphicsHistoryValidation','ConvertFrom-CafeBackendGraphicsHistory','ConvertFrom-CafeCloudJson','Get-CafeMirrorGraphicsHistoryJson','Get-CafeGraphicsHistoryPreset','Set-CafeGraphicsHistoryUi')){
+foreach($name in @('Expand-CafeFeatureSource','ConvertTo-CafeGraphicsPreset','Initialize-CafeGraphicsHistoryValidation','ConvertFrom-CafeBackendGraphicsHistory','ConvertFrom-CafeCloudJson','Get-CafeMirrorGraphicsHistoryJson','Get-CafeGraphicsHistoryPreset','Test-CafeHistoryUiSelection','Set-CafeGraphicsHistoryUi')){
  $node=$ast.Find({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true)
  if(-not $node){throw ('Missing backend history function: '+$name)}
  . ([scriptblock]::Create($node.Extent.Text))
