@@ -96,6 +96,11 @@ must rerun when that update fixture changes. The backend's disposable browser
 fixture simulates the native ACK; genuine installed Runner and browser consent
 acceptance remain unverified. The 0.7.18 build-only route is not publication or
 installation authority.
+The disarmed retained publisher identity review models a separate actual
+GitHub Actions bot initiator and sole genuine owner reviewer with protected
+self-review refusal; it does not admit a publisher or the 0.7.18 release.
+The dedicated Runner environment, independently established no-admin-bypass
+evidence, and real protected approval remain prerequisites.
 
 **Published Home fixes:** [PR #207](https://github.com/fabjoncela/Cs-script/pull/207) fixed the legacy **Switch to managed Cafe** error and [PR #208](https://github.com/fabjoncela/Cs-script/pull/208) added local Starter Settings. The separately verified [Home .3](https://github.com/fabjoncela/Cs-script/releases/tag/cafe-github-home-v2026.12.23.3) and [Home .4](https://github.com/fabjoncela/Cs-script/releases/tag/cafe-github-home-v2026.12.23.4) releases are immutable, non-Latest prereleases. The paired PC adopted .4 automatically during an uninterrupted Windows session on December 23 at approximately 11:07–11:08 Europe/Tirane; the exact running build and fresh ready check-in were verified.
 

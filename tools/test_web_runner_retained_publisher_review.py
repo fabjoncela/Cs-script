@@ -8,7 +8,7 @@ from copy import deepcopy
 from dataclasses import replace
 
 from web_runner_retained_publisher_review import (
-    ARTIFACT, CLOSED, COMMIT, EXE, GATE, MANIFEST, OLD_ID, OWNER, PRIOR, PROOF,
+    ARTIFACT, CLOSED, COMMIT, EXE, GATE, MANIFEST, OLD_ID, OWNER, OWNER_ID, PUBLISHER_BOT, PUBLISHER_BOT_ID, PRIOR, PROOF,
     PUBLIC, REPO, SHA_LIST, SOURCE_REF, TARGET, WORKFLOW, SyntheticGitHub,
     SyntheticProtectedGate, ReviewRefusal, digest, pin, prior_row, simulate_review,
 )
@@ -21,9 +21,10 @@ def good_gate(receipt_sha=None):
     receipt_sha = sample_inputs()[1] if receipt_sha is None else receipt_sha
     return SyntheticProtectedGate(enabled=True, configured=True, main_only=True,
                                   admins_may_bypass=False, required_reviewers=1,
-                                  independent_reviewer=True, approved_exact_receipt=True,
-                                  approved_receipt_sha=receipt_sha, dispatch_actor=OWNER,
-                                  triggering_actor=OWNER, publication_attempt=1, publication_ref=SOURCE_REF,
+                                  independent_reviewer=True, prevent_self_review=True,
+                                  reviewer_login=OWNER, reviewer_id=OWNER_ID, approved_exact_receipt=True,
+                                  approved_receipt_sha=receipt_sha, dispatch_actor=PUBLISHER_BOT, dispatch_actor_id=PUBLISHER_BOT_ID,
+                                  triggering_actor=PUBLISHER_BOT, triggering_actor_id=PUBLISHER_BOT_ID, publication_attempt=1, publication_ref=SOURCE_REF,
                                   repo_immutable=True, exclusive_sequence=True, policy_age_seconds=5,
                                   publisher_source_reviewed=True, candidate_source_on_reviewed_main=True)
 
@@ -97,9 +98,13 @@ class RetainedPublisherReview(unittest.TestCase):
         for change in (
             {"enabled": False}, {"configured": False}, {"name": "cafe-core-production"},
             {"main_only": False}, {"admins_may_bypass": True}, {"required_reviewers": 0},
-            {"required_reviewers": True}, {"independent_reviewer": False},
+            {"required_reviewers": True}, {"required_reviewers": 2}, {"independent_reviewer": False},
+            {"prevent_self_review": False}, {"admins_may_bypass": None},
+            {"reviewer_login": "other"}, {"reviewer_id": PUBLISHER_BOT_ID}, {"reviewer_id": "99296979"},
             {"approved_exact_receipt": False}, {"approved_receipt_sha": "7"*64},
-            {"dispatch_actor": "other"}, {"triggering_actor": "other"}, {"publication_attempt": 2},
+            {"dispatch_actor": "other"}, {"dispatch_actor": OWNER}, {"dispatch_actor_id": OWNER_ID},
+            {"triggering_actor": "other"}, {"triggering_actor": OWNER}, {"triggering_actor_id": OWNER_ID},
+            {"triggering_actor_id": "41898282"}, {"publication_attempt": 2},
             {"publication_ref": "refs/tags/foreign"}, {"repo_immutable": False},
             {"exclusive_sequence": False}, {"policy_age_seconds": 61},
             {"policy_age_seconds": -1}, {"publisher_source_reviewed": False},

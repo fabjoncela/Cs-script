@@ -18,6 +18,9 @@ from dataclasses import dataclass, field
 
 REPO = "fabjoncela/Cs-script"
 OWNER = "fabjoncela"
+OWNER_ID = 99296979
+PUBLISHER_BOT = "github-actions[bot]"
+PUBLISHER_BOT_ID = 41898282
 GATE = "cafe-web-runner-production"
 SOURCE_REF = "refs/heads/main"
 WORKFLOW = ".github/workflows/web-runner-build-only-review.yml"
@@ -175,10 +178,15 @@ class SyntheticProtectedGate:
     admins_may_bypass: bool = True
     required_reviewers: int = 0
     independent_reviewer: bool = False
+    prevent_self_review: bool = False
+    reviewer_login: str = ""
+    reviewer_id: int = 0
     approved_exact_receipt: bool = False
     approved_receipt_sha: str = ""
     dispatch_actor: str = ""
+    dispatch_actor_id: int = 0
     triggering_actor: str = ""
+    triggering_actor_id: int = 0
     publication_attempt: int = 0
     publication_ref: str = ""
     repo_immutable: bool = False
@@ -190,11 +198,14 @@ class SyntheticProtectedGate:
     def validate(self, expected_receipt_sha):
         need(self.enabled is True and self.configured is True and self.name == GATE and
              self.main_only is True and self.admins_may_bypass is False and
-             type(self.required_reviewers) is int and self.required_reviewers >= 1 and
-             self.independent_reviewer is True and self.approved_exact_receipt is True and
+             type(self.required_reviewers) is int and self.required_reviewers == 1 and
+             self.independent_reviewer is True and self.prevent_self_review is True and
+             self.reviewer_login == OWNER and type(self.reviewer_id) is int and self.reviewer_id == OWNER_ID and
+             self.approved_exact_receipt is True and
              type(expected_receipt_sha) is str and SHA.fullmatch(expected_receipt_sha) and
              self.approved_receipt_sha == expected_receipt_sha and
-             self.dispatch_actor == OWNER and self.triggering_actor == OWNER and
+             self.dispatch_actor == PUBLISHER_BOT and type(self.dispatch_actor_id) is int and self.dispatch_actor_id == PUBLISHER_BOT_ID and
+             self.triggering_actor == PUBLISHER_BOT and type(self.triggering_actor_id) is int and self.triggering_actor_id == PUBLISHER_BOT_ID and
              type(self.publication_attempt) is int and self.publication_attempt == 1 and
              self.publication_ref == SOURCE_REF and self.repo_immutable is True and self.exclusive_sequence is True and
              type(self.policy_age_seconds) is int and 0 <= self.policy_age_seconds <= 60 and
