@@ -40,6 +40,13 @@ production Center has no installed-only host admission. The candidate must
 not be copied into its installed slot or launched through its operational
 routes. No policy in the older owner266 review grants this new route.
 
+The local disposable Windows fixture `Test-InstalledSelectionPathFence.ps1`
+compiles the actual native fence and observed sharing violations for a
+competing module write, module delete and ancestor rename; rename succeeded
+after release. It is included in the installed-proof source CI workflow for a
+future exact-source run. This later source fixture does not attest or admit
+the already-built candidate above, and is not paired-PC acceptance.
+
 On the existing paired account, a fresh read-only precheck would need to
 establish full held runtime/Agent and Controller bytes and proofs, exact
 selection, same owner and pair, canonical task/shortcut/route, unlocked

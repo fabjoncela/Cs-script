@@ -932,5 +932,9 @@ compatibility. Ordinary runtime features must not require a Controller rebuild.
 Hosted matrix proof/ABI/projection is not actual paired owner acceptance. See
 launcher/control-center/native/INSTALLED-PROOF-BUILD-PLAN.md and the
 [exact Home 27.4 owner admission review](launcher/control-center/native/INSTALLED274-OWNER-ADMISSION-REVIEW.md).
-The latter is a build-only candidate record, not invocation authority. Actual local Center
-admission and standalone uninstall remain separately gated.
+That review is a build-only candidate record, not invocation authority.
+The installed-proof Windows source fixture compiles the actual native path
+fence and checks that a held module rejects competing write/delete and ancestor
+rename, then permits rename after release. It runs only in a disposable temp
+tree; hosted CI still needs to run on the exact reviewed source.
+Actual local Center admission and standalone uninstall remain separately gated.
