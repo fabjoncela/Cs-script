@@ -4,6 +4,16 @@ Interactive desktop STA only. Both portable and Managed Cafe GUI payloads may sh
 
 The Core-only stage probe transforms the exact first-Paint statement including Close-CafeSplash, preserving both the optional stage timestamp and the existing dashboard-ready timestamp before disposal. Reverse attestation fixtures consume that same exact pair.
 
+### Artwork-only optimization evidence
+
+The FC uses three fixed vector strokes and an arc instead of loading/measuring a font or decoding an embedded image, with the same static antialiased white ring and dark backing. Visual styles are initialized before the first Form; the existing later visual-style call remains intact. Five fresh WinPS 5.1 processes for each variant, alternating run order, ten offscreen Form + bitmap renders each (not a displayed startup):
+
+- Font text baseline cold: 73.09, 61.95, 68.82, 63.81, 63.69 ms; median 63.81, maximum 73.09.
+- Geometric FC cold: 51.48, 51.61, 51.12, 50.83, 51.52 ms; median 51.48, maximum 51.61 (19.3% lower median).
+- Nine subsequent warm renders per process: font 4.26–5.77 ms, vector 4.23–5.69 ms.
+
+Both use the same Form/style/backing/ring and disposable DrawToBitmap route. These values are not a real launch or estimated first-paint overhead.
+
 ## Comments moved for portable byte budget
 
 The following explanatory comments are preserved verbatim from reviewed source; executable logic was not modified.

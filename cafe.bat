@@ -158,6 +158,7 @@ if(Invoke-CafeInstalledRedirect){return}
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 function New-CafeSplash{
+    [Windows.Forms.Application]::EnableVisualStyles()
     $s=[Windows.Forms.Form]::new()
     try{
     $s.FormBorderStyle='None';$s.StartPosition='CenterScreen';$s.ClientSize=[Drawing.Size]::new(120,120)
@@ -165,8 +166,8 @@ function New-CafeSplash{
     $s.Add_Paint({
         param($o,$e)
         $g=$e.Graphics;$g.SmoothingMode='AntiAlias';$g.DrawEllipse([Drawing.Pens]::White,15,15,90,90)
-        $f=[Drawing.Font]::new('Segoe UI',28,[Drawing.FontStyle]::Bold)
-        try{$m=$g.MeasureString('FC',$f);$g.DrawString('FC',$f,[Drawing.Brushes]::White,(120-$m.Width)/2,(120-$m.Height)/2)}finally{$f.Dispose()}
+        $p=[Drawing.Pen]::new([Drawing.Color]::White,4)
+        try{$g.DrawLine($p,43,47,43,73);$g.DrawLine($p,43,47,59,47);$g.DrawLine($p,43,60,56,60);$g.DrawArc($p,66,47,18,26,45,270)}finally{$p.Dispose()}
     })
     $s
     }catch{$s.Dispose();throw}

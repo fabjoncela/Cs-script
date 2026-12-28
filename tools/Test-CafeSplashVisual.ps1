@@ -28,6 +28,10 @@ try{
  }
  $bright=0;for($x=35;$x -lt 85;$x++){for($y=40;$y -lt 80;$y++){if($b.GetPixel($x,$y).R -gt 170){$bright++}}}
  if($bright -lt 100){throw 'FC centre lettering missing'}
+ foreach($xy in @(@(43,59),@(52,47),@(52,60),@(66,60))){
+   if($b.GetPixel($xy[0],$xy[1]).R -lt 170){throw 'Geometric FC stroke missing'}
+ }
+ if($b.GetPixel(84,60).ToArgb() -ne [Drawing.Color]::FromArgb(24,29,38).ToArgb()){throw 'C opening not preserved'}
 }finally{$b.Dispose();$old=$script:CafeSplash;Close-CafeSplash}
 if($script:CafeSplash -or -not $old.IsDisposed){throw 'Splash not disposed'}
 Close-CafeSplash
