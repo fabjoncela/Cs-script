@@ -431,6 +431,18 @@ function Complete-CafeTimingOperation {
     param([long]$Id,[string]$Outcome='Success',[int]$HttpStatus=0)
     [CafeTimingTrace]::Complete($Id,$Outcome,$HttpStatus)
 }
+function Write-CafeStartupStageMarker([string]$Stage){
+    try{
+        if($env:CAFE_STARTUP_STAGE_MARKERS -cne '1' -or [string]::IsNullOrWhiteSpace($env:CAFE_STARTUP_STAGE_LOG)){return}
+        $path=[IO.Path]::GetFullPath($env:CAFE_STARTUP_STAGE_LOG)
+        $temp=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')+'\'
+        if(-not $path.StartsWith($temp,[StringComparison]::OrdinalIgnoreCase) -or
+           $Stage -notin @('PayloadEntry','FormConstructed','FirstPaint','ProfileSettled','UpdateSettled')){return}
+        $line=('{0}|{1}|{2}{3}' -f $Stage,[Diagnostics.Stopwatch]::GetTimestamp(),[Diagnostics.Stopwatch]::Frequency,[Environment]::NewLine)
+        [IO.File]::AppendAllText($path,$line,[Text.UTF8Encoding]::new($false))
+    }catch{} # Diagnostics must never change startup or verification behavior.
+}
+Write-CafeStartupStageMarker 'PayloadEntry'
 function Get-CafeTimingDelegates {
     $startMethod=[CafeTimingTrace].GetMethod('StartLater',[type[]]@([string],[string],[string]))
     $startStartupMethod=[CafeTimingTrace].GetMethod('Start',[type[]]@([string],[string],[string],[string]))
@@ -14776,6 +14788,7 @@ $root.Controls.Add($footer,0,3)
 function Complete-CafeStartupPart([bool]$Profile){
     if($Profile -and $script:ProfileRefreshStatus['FabMode'] -eq 'Checking'){$script:ProfileRefreshStatus['FabMode']='';if($script:SelectedProfile -eq 'FabMode'){Update-SelectedProfileCard 'FabMode'}}
     [CafeTimingTrace]::MarkStartupPart($Profile)
+    Write-CafeStartupStageMarker $(if($Profile){'ProfileSettled'}else{'UpdateSettled'})
     if([CafeTimingTrace]::StartupIsComplete -and $footer -and -not $footer.IsDisposed){$footer.Text='  CAFE | Checks finished | %TEMP%\CafeLauncher.log'}
 }
 
@@ -14809,7 +14822,7 @@ $startupTimer.Add_Tick({
     Start-CafeInitialProfileRefresh
     Start-CafeLauncherUpdateCheckAsync
 })
-$form.Add_Paint({if($null -eq [CafeTimingTrace]::DashboardReadyMs){[CafeTimingTrace]::MarkDashboardReady();$startupTimer.Start()}})
+$form.Add_Paint({if($null -eq [CafeTimingTrace]::DashboardReadyMs){[CafeTimingTrace]::MarkDashboardReady();$startupTimer.Start();Write-CafeStartupStageMarker 'FirstPaint'}})
 $form.Add_Shown({
     Complete-CafeTimingOperation -Id $script:CafeLauncherInitializationTimingId -Outcome 'Success'
     Complete-CafeTimingOperation -Id $script:DashboardConstructionTimingId -Outcome 'Success'
@@ -14817,4 +14830,5 @@ $form.Add_Shown({
 })
 if(Test-Path Function:Start-CafeGitHubCoreBackgroundUpdateBanner){$form.Add_Shown({Start-CafeGitHubCoreBackgroundUpdateBanner $form $subtitle})}
 Complete-CafeTimingOperation -Id $script:DashboardFinalizationTimingId -Outcome 'Success'
+Write-CafeStartupStageMarker 'FormConstructed'
 [void]$form.ShowDialog()

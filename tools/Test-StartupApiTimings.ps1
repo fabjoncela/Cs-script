@@ -10,6 +10,32 @@ $source=[string]::Join([Environment]::NewLine,[string[]]$lines[($marker+1)..($li
 $tokens=$null;$parseErrors=$null
 $ast=[Management.Automation.Language.Parser]::ParseInput($source,[ref]$tokens,[ref]$parseErrors)
 if(@($parseErrors).Count){throw ('CafeLauncher PowerShell parse failed: '+$parseErrors[0].Message)}
+$stageMarkerAst=$ast.Find({param($node)$node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq 'Write-CafeStartupStageMarker'},$true)
+if(-not $stageMarkerAst){throw 'Diagnostic startup stage marker is missing.'}
+. ([scriptblock]::Create($stageMarkerAst.Extent.Text))
+$oldStageEnabled=$env:CAFE_STARTUP_STAGE_MARKERS
+$oldStageLog=$env:CAFE_STARTUP_STAGE_LOG
+$stageLog=Join-Path ([IO.Path]::GetTempPath()) ('CafeStartupStage-'+[guid]::NewGuid().ToString('N')+'.log')
+try{
+    $env:CAFE_STARTUP_STAGE_LOG=$stageLog
+    $env:CAFE_STARTUP_STAGE_MARKERS='0'
+    Write-CafeStartupStageMarker 'PayloadEntry'
+    if(Test-Path -LiteralPath $stageLog){throw 'Disabled startup marker wrote a file.'}
+    $env:CAFE_STARTUP_STAGE_MARKERS='1'
+    Write-CafeStartupStageMarker 'PayloadEntry'
+    Write-CafeStartupStageMarker 'UnreviewedStage'
+    $rows=@([IO.File]::ReadAllLines($stageLog))
+    if($rows.Count -ne 1 -or $rows[0] -notmatch '^PayloadEntry\|\d+\|\d+$'){
+        throw 'Startup marker must write one valid monotonic record and refuse unknown stages.'
+    }
+    $env:CAFE_STARTUP_STAGE_LOG=Join-Path $repoRoot ('CafeStartupStage-'+[guid]::NewGuid().ToString('N')+'.log')
+    Write-CafeStartupStageMarker 'PayloadEntry'
+    if(Test-Path -LiteralPath $env:CAFE_STARTUP_STAGE_LOG){throw 'Startup marker wrote outside TEMP.'}
+}finally{
+    $env:CAFE_STARTUP_STAGE_MARKERS=$oldStageEnabled
+    $env:CAFE_STARTUP_STAGE_LOG=$oldStageLog
+    if(Test-Path -LiteralPath $stageLog){Remove-Item -LiteralPath $stageLog}
+}
 $traceMatch=[regex]::Match($source,"(?s)Add-Type -Language CSharp -TypeDefinition @'\r?\n(.*?)\r?\n'@")
 if(-not $traceMatch.Success){throw 'The in-memory timing recorder definition was not found.'}
 Add-Type -TypeDefinition ($traceMatch.Groups[1].Value+@'
