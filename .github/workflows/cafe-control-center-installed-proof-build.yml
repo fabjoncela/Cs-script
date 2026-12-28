@@ -14,6 +14,7 @@ on:
       - 'launcher/control-center/native/InstalledSelectionPathFence.cs'
       - 'launcher/control-center/native/InstalledSelectionPathFenceFixture.cs'
       - 'launcher/control-center/native/Test-InstalledSelectionPathFence.ps1'
+      - 'launcher/control-center/*StatusOnlyHolder*.ps1'
   workflow_dispatch:
     inputs:
       approved_source_sha:
@@ -28,8 +29,13 @@ on:
         description: Independently approved exact plan SHA256
         required: true
         type: string
+      holder_only:
+        description: Build and attest only the exact separate status-only holder (no install)
+        required: false
+        type: boolean
+        default: false
       confirmation:
-        description: Type BUILD-INSTALLED-PROOF-NO-PUBLISH
+        description: Type BUILD-INSTALLED-PROOF-NO-PUBLISH or BUILD-STATUS-ONLY-HOLDER-NO-INSTALL
         required: true
         type: string
 permissions:
@@ -69,9 +75,66 @@ jobs:
       - name: Native installed selection pathname sharing fence
         shell: powershell
         run: ./launcher/control-center/native/Test-InstalledSelectionPathFence.ps1
+      - name: Exact separate status-only holder source and scratch entry refusal
+        shell: powershell
+        run: ./launcher/control-center/Test-CafeCenterStatusOnlyHolder.ps1
+  holder-candidate:
+    # Source closure only. No native owner proof invocation, no launch,
+    # registration, shortcut, release or installer.
+    if: github.repository == 'fabjoncela/Cs-script' && github.actor == 'fabjoncela' && github.triggering_actor == 'fabjoncela' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.sha == inputs.approved_source_sha && inputs.holder_only && inputs.confirmation == 'BUILD-STATUS-ONLY-HOLDER-NO-INSTALL'
+    needs: source-fixtures
+    runs-on: windows-2025
+    timeout-minutes: 6
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    env:
+      APPROVED_PLAN: ${{ inputs.approved_plan }}
+      APPROVED_PLAN_SHA256: ${{ inputs.approved_plan_sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build exact closed holder source only
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          if($env:APPROVED_PLAN_SHA256 -cne '0909ded9302b1f51140fd9f768afee9e34f2de3be6af9d01bcf9bdf589f6d8fd'){throw 'Exact status-only host policy required.'}
+          $bytes=[Text.UTF8Encoding]::new($false,$true).GetBytes($env:APPROVED_PLAN)
+          $sha=[Security.Cryptography.SHA256]::Create()
+          try{$digest=[BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}
+          if($bytes.Length -ne 1699 -or $digest -cne $env:APPROVED_PLAN_SHA256){throw 'Exact approved holder policy differs.'}
+          $out=Join-Path $env:RUNNER_TEMP 'CafeCenterStatusOnlyHolder'
+          $built=& ./launcher/control-center/New-CafeCenterStatusOnlyHolder.ps1 -OutputDirectory $out
+          if($built.Status -cne 'NeedsIndependentHolderAttestation' -or $built.Sha256 -cne '534687a1711c6c6c5c42b709f03d1b377e3c00bc771181746cf92543d0205875' -or $built.Bytes -ne 26301){throw 'Unexpected holder source.'}
+      - name: Attest exact holder script only
+        id: holder-proof
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-path: ${{ runner.temp }}/CafeCenterStatusOnlyHolder/CafeControlCenterStatusOnlyHolder.ps1
+      - name: Verify separate holder script proof
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE: ${{ steps.holder-proof.outputs.bundle-path }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $out=Join-Path $env:RUNNER_TEMP 'CafeCenterStatusOnlyHolder'
+          $asset=Join-Path $out 'CafeControlCenterStatusOnlyHolder.ps1';$proof=Join-Path $out 'holder-proof.jsonl'
+          Copy-Item -LiteralPath $env:BUNDLE -Destination $proof -ErrorAction Stop
+          & gh attestation verify $asset --bundle $proof --repo 'fabjoncela/Cs-script' --signer-workflow 'fabjoncela/Cs-script/.github/workflows/cafe-control-center-installed-proof-build.yml' --signer-digest $env:GITHUB_SHA --source-ref 'refs/heads/main' --source-digest $env:GITHUB_SHA --cert-oidc-issuer 'https://token.actions.githubusercontent.com' --predicate-type 'https://slsa.dev/provenance/v1' --deny-self-hosted-runners --hostname github.com
+          if($LASTEXITCODE -or @(Get-ChildItem -LiteralPath $out -Force).Count -ne 2 -or (Get-FileHash -LiteralPath $asset).Hash.ToLowerInvariant() -cne '534687a1711c6c6c5c42b709f03d1b377e3c00bc771181746cf92543d0205875'){throw 'Holder proof or closure rejected.'}
+      - name: Retain independent holder review source, no admission
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cafe-control-center-status-only-holder-not-installed-${{ github.run_id }}
+          path: ${{ runner.temp }}/CafeCenterStatusOnlyHolder/*
+          retention-days: 7
+          if-no-files-found: error
   candidate:
     # Build-only, exact owner/attempt/source. No release, install, or live host invocation.
-    if: github.repository == 'fabjoncela/Cs-script' && github.actor == 'fabjoncela' && github.triggering_actor == 'fabjoncela' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.sha == inputs.approved_source_sha && inputs.confirmation == 'BUILD-INSTALLED-PROOF-NO-PUBLISH'
+    if: github.repository == 'fabjoncela/Cs-script' && github.actor == 'fabjoncela' && github.triggering_actor == 'fabjoncela' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.sha == inputs.approved_source_sha && !inputs.holder_only && inputs.confirmation == 'BUILD-INSTALLED-PROOF-NO-PUBLISH'
     needs: source-fixtures
     runs-on: windows-2025
     timeout-minutes: 15
