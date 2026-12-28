@@ -44,15 +44,24 @@ actor on main/attempt-one, and sole genuine owner reviewer `fabjoncela`
 (numeric ID 99296979). Owner-initiated publication is refused. The build-only
 candidate remains separately owner-dispatched; this is a future publication
 identity review, not a change to the build proof. It still requires the exact
-approved row and fresh immutable repository policy. It is permanently **Authority=None**. GitHub's documented
-environment REST response does not expose the no-admin-bypass setting:
-[deployment environment API](https://docs.github.com/en/rest/deployments/environments?apiVersion=2022-11-28).
-The source reports NoAdminBypassEvidenceUnsupported even if a caller
-adds an undocumented false flag. No caller boolean/synthetic object
-can create authority. Actual environment configuration and independently
-authoritative no-bypass proof are still required; no existing Core/Home
-environment or credential may be reused. No environment is created,
-registered or changed here.
+approved row and fresh immutable repository policy. It is permanently **Authority=None**. The actual authenticated GitHub
+[deployment environment API](https://docs.github.com/en/rest/deployments/environments?apiVersion=2022-11-28)
+response (including the current provider's typed `can_admins_bypass`
+field) is independently readable; December 28 observations on the
+existing separate Core/Home environments confirmed literal false, even
+though the reference response example omits the field. The UI documents
+the same [administrator bypass setting](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments).
+A missing, non-boolean, or true value refuses. A caller false in the
+shape-only fixture still cannot create authority. A fixed native
+read-only adapter requests actual authenticated Run, Environment,
+main-only branch-policy, immutable-release policy, Approval History and
+current main JSON with explicit API version; it refuses redirects,
+unexpected identities or a read window over sixty seconds. The actual
+run title must bind the exact retained .18 candidate receipt; the
+actual owner review scope must match that run and environment.
+Even FreshProviderProtectionObserved is evidence only: actual protected
+workflow and independent release orchestrator are not admitted here.
+No existing Core/Home environment or credential may be reused.
 
 There is no workflow_dispatch publisher, environment reference, exported
 writer or real credential/provider route. Module-private scope alone is
@@ -70,3 +79,48 @@ TEMP for version/hold tests (never executes it), compares fixed request/
 response shapes and exact held bytes, and verifies the provider gate
 remains disarmed. Native pass is primitive source qualification only,
 not real GitHub mutation, proof, release or gaming-PC acceptance.
+
+## Exact original 0.7.18 candidate read-only acquisition
+
+`tools/Get-CafeRunner018RetainedReview.py` is an independent, read-only
+candidate evidence command, **Authority=None**. Its fixed coordinates are
+owner-dispatched build 52159625225 at reviewed main source
+`2df77962b8e6b7b1b349ca9014953e39a7f3c773`, candidate job 161289273223,
+numeric artifact 17996340348 (35932 bytes, digest
+`b5a4d858806f2ffd38298bd1dfec5ff53d68b097eca84b65eb530670bc160a56`).
+GitHub public GET verifies exact run, owner, first attempt, native/closed
+proof steps and artifact. It accepts only the fixed archive by digest;
+use the existing retained ZIP or the authorized CLI's numeric artifact GET.
+The command requires the independently trusted exact pinned local verifier
+and root by absolute path, no credential discovery, and verifies every
+actual proof subject with the fixed source/ref/workflow/OIDC/predicate.
+It writes only disposable temporary files, not an installation or release.
+
+On December 28, 2026, real public GET plus the exact retained ZIP and
+independently verified signed CLI/root passed all three cryptographic
+subjects. A separate fresh numeric artifact GET acquired the same exact
+archive and independently repeated the three-subject verification. Native PE file and product version were both 0.7.18.0. The
+deterministic **candidate evidence only** receipt digest is
+`e89b4c5b87b37d2ab6eebc0e11ee2a0b96252b3aba9a60118951b7016893a8dd`.
+The artifact expiration was January 3, 2027 19:27:52 UTC; this tool
+refuses expired/mismatched provider metadata. Source code and manifest
+of the Runner remain unchanged from that build.
+
+Run using already independently approved public trust inputs and the exact
+existing retained archive, or omit the optional archive for an authorized
+numeric artifact GET:
+
+```powershell
+py -B tools/Get-CafeRunner018RetainedReview.py --gh $TrustedGh --trusted-root $TrustedRoot --archive $ExactRetainedZip
+py -B tools/test_runner_018_retained_review.py
+```
+
+The test workflow runs only local in-memory negative/readback-shape
+fixtures, not GitHub writes. The review result cannot unlock the
+disarmed gate, does not claim a held publisher/ACL admission, and is
+not an approved release receipt. The no-admin-bypass provider evidence
+prerequisite and genuine protected owner approval remain separate prerequisites.
+The later actual typed provider field observation permits a future
+independent authenticated policy read; no environment was configured
+by this source. No production
+publisher, environment, Latest switch or readiness flag was changed.

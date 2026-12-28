@@ -16,7 +16,11 @@ rollout. The .18 candidate proof does not itself authorize publication.
    independent of the actual GitHub Actions bot initiator (`github-actions[bot]`,
    ID 41898282), prevent self-review, main-only deployment branch policy,
    no administrator bypass, separate default-off enablement, and exact
-   owner-approved candidate receipt. This is a review-only identity model: a
+   owner-approved candidate receipt. Actual authenticated environment GET
+   in December 2026 exposes the typed `can_admins_bypass` setting, so a
+   future live reader can require literal false; missing/true/non-boolean
+   must refuse and caller-provided flags remain non-authoritative. This is
+   a review-only identity model: a
    future independently reviewed automated dispatcher may use the repository
    job-scoped GITHUB_TOKEN with only Actions write and necessary reads; no
    owner impersonation, new broad credential or release write authority in

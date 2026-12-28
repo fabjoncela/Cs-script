@@ -382,9 +382,8 @@ function Get-CafeRunnerRetainedProofArgumentReview($Bundle,[string]$Name,[string
         '--deny-self-hosted-runners','--hostname','github.com','--custom-trusted-root',$IndependentlyApprovedRootPath)
 }
 function Get-CafeRunnerProviderGateReview($Evidence){
-    # Observation of documented provider fields, not production admission.
-    # GitHub's published environment REST response omits no-admin-bypass.
-    # Missing authoritative evidence is never normalized into false.
+    # Shape-only observation, not production admission. Actual authenticated
+    # GET exposes can_admins_bypass; missing/unknown is never false.
     $result=[ordered]@{ReviewOnly=$true;Authority='None';Status='DefaultOff';SupportedFieldsObserved=$false}
     try{if($null -eq $Evidence -or $Evidence.Enabled -isnot [bool] -or -not $Evidence.Enabled){return [pscustomobject]$result}}catch{return [pscustomobject]$result}
     $result.Status='ProviderEvidenceRefused'
@@ -423,10 +422,92 @@ function Get-CafeRunnerProviderGateReview($Evidence){
            -not (Test-CafeRunnerExactString $approval.user.login $reviewer.login) -or $approval.environments -isnot [array] -or @($approval.environments).Count -ne 1 -or
            -not (Test-CafeRunnerExactId $approval.environments[0].id) -or $approval.environments[0].id -ne $envRow.id -or
            -not (Test-CafeRunnerExactString $approval.environments[0].name 'cafe-web-runner-production')){return [pscustomobject]$result}
+        if($envRow.can_admins_bypass -isnot [bool] -or $envRow.can_admins_bypass){return [pscustomobject]$result}
         $result.SupportedFieldsObserved=$true
-        $result.Status='NoAdminBypassEvidenceUnsupported'
+        $result.Status='ProviderProtectionShapeObserved'
         return [pscustomobject]$result
     }catch{return [pscustomobject]$result}
+}
+
+
+# Fixed read-only adapter. Caller supplies the dedicated independently
+# authorized read-only bearer; no secret discovery and never a release token.
+# These GETs cannot themselves authorize publication. Future orchestration
+# must bind the actual protected job and fixed source/receipt before writes.
+$script:Runner018ReceiptSha='e89b4c5b87b37d2ab6eebc0e11ee2a0b96252b3aba9a60118951b7016893a8dd'
+$script:Runner018RunTitle='Runner 0.7.18 retained receipt '+$script:Runner018ReceiptSha
+function Get-CafeRunnerProviderReadWithClient([string]$Kind,$RunId,[string]$Token,[Net.Http.HttpClient]$Client){
+    Assert-CafeRunnerReviewBearer $Token
+    if(-not (Test-CafeRunnerExactId $RunId) -or $Client.Timeout.TotalSeconds -le 0 -or
+       $Client.Timeout.TotalSeconds -gt 60 -or $Client.MaxResponseContentBufferSize -gt 65536){throw 'Runner provider read refused.'}
+    $repo='https://api.github.com/repos/fabjoncela/Cs-script'
+    $path=switch -CaseSensitive($Kind){
+        'Run' {"actions/runs/$RunId"}
+        'Approvals' {"actions/runs/$RunId/approvals"}
+        'Environment' {'environments/cafe-web-runner-production'}
+        'Branches' {'environments/cafe-web-runner-production/deployment-branch-policies?per_page=100&page=1'}
+        'Immutable' {'immutable-releases'}
+        'Main' {'branches/main'}
+        default {throw 'Runner provider read refused.'}
+    }
+    $request=[Net.Http.HttpRequestMessage]::new([Net.Http.HttpMethod]::Get,[Uri]("$repo/$path"))
+    $response=$null
+    try{
+        $request.Headers.Authorization=[Net.Http.Headers.AuthenticationHeaderValue]::new('Bearer',$Token)
+        $request.Headers.UserAgent.ParseAdd('CafeLauncher-Retained-Runner-Provider-Review')
+        $request.Headers.Accept.ParseAdd('application/vnd.github+json')
+        $request.Headers.Add('X-GitHub-Api-Version','2022-11-28')
+        $response=$Client.SendAsync($request,[Net.Http.HttpCompletionOption]::ResponseContentRead).GetAwaiter().GetResult()
+        if([int]$response.StatusCode -ne 200){throw 'provider-status'}
+        $bytes=$response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult()
+        if($Kind -cne 'Approvals'){return Get-CafeRunnerReviewJsonObject $bytes 65536}
+        if($bytes.Length -lt 2 -or $bytes.Length -gt 65536){throw 'provider-size'}
+        $raw=[Text.UTF8Encoding]::new($false,$true).GetString($bytes)
+        if(-not $raw.TrimStart().StartsWith('[',[StringComparison]::Ordinal) -or -not [CafeRunnerNativeJsonClosureReview]::Valid($raw)){throw 'provider-shape'}
+        $serializer=[System.Web.Script.Serialization.JavaScriptSerializer]::new()
+        $serializer.MaxJsonLength=65536;$serializer.RecursionLimit=20
+        $rows=Convert-CafeRunnerReviewJsonValue ($serializer.DeserializeObject($raw))
+        if($rows -isnot [array]){throw 'provider-array'}
+        return ,$rows
+    }catch{throw 'Runner exact authenticated provider GET refused.'}
+    finally{if($null -ne $response){$response.Dispose()};$request.Dispose()}
+}
+
+function Get-CafeRunnerProviderObservationWithClient($Enabled,$RunId,[string]$PublisherSource,[string]$Token,[Net.Http.HttpClient]$Client){
+    $refused=[pscustomobject]@{ReviewOnly=$true;Authority='None';Status='ProviderEvidenceRefused';SupportedFieldsObserved=$false}
+    if($Enabled -isnot [bool] -or -not $Enabled){return [pscustomobject]@{ReviewOnly=$true;Authority='None';Status='DefaultOff';SupportedFieldsObserved=$false}}
+    try{
+        if(-not (Test-CafeRunnerExactId $RunId) -or $PublisherSource -cnotmatch '\A[a-f0-9]{40}\z'){return $refused}
+        $clock=[Diagnostics.Stopwatch]::StartNew()
+        $run=Get-CafeRunnerProviderReadWithClient 'Run' $RunId $Token $Client
+        if(-not (Test-CafeRunnerExactId $run.id) -or $run.id -ne $RunId -or
+           -not (Test-CafeRunnerExactString $run.display_title $script:Runner018RunTitle)){return $refused}
+        $environment=Get-CafeRunnerProviderReadWithClient 'Environment' $RunId $Token $Client
+        $branches=Get-CafeRunnerProviderReadWithClient 'Branches' $RunId $Token $Client
+        $policy=Get-CafeRunnerProviderReadWithClient 'Immutable' $RunId $Token $Client
+        $approvals=Get-CafeRunnerProviderReadWithClient 'Approvals' $RunId $Token $Client
+        $main=Get-CafeRunnerProviderReadWithClient 'Main' $RunId $Token $Client
+        if(-not (Test-CafeRunnerExactString $main.name 'main') -or
+           -not (Test-CafeRunnerExactString $main.commit.sha $PublisherSource) -or
+           $clock.Elapsed.TotalSeconds -gt 60){return $refused}
+        # The exact fixed receipt appears in the actual reviewed run title,
+        # and GitHub's approval-history record identifies that run's owner
+        # reviewer and dedicated environment. It is not a caller boolean.
+        $evidence=[pscustomobject]@{
+            Enabled=$true;ExpectedReceiptSha=$script:Runner018ReceiptSha;ApprovedReceiptSha=$script:Runner018ReceiptSha
+            PublisherSource=$PublisherSource;PolicyAgeSeconds=[int][Math]::Ceiling($clock.Elapsed.TotalSeconds)
+            Run=$run;Environment=$environment;Branches=$branches;ImmutablePolicy=$policy;Approvals=$approvals
+        }
+        $shape=Get-CafeRunnerProviderGateReview $evidence
+        if($shape.Status -cne 'ProviderProtectionShapeObserved' -or -not $shape.SupportedFieldsObserved){return $refused}
+        return [pscustomobject]@{ReviewOnly=$true;Authority='None';Status='FreshProviderProtectionObserved';SupportedFieldsObserved=$true}
+    }catch{return $refused}
+}
+
+function Get-CafeRunnerProviderObservation($Enabled,$RunId,[string]$PublisherSource,[string]$Token){
+    $client=New-CafeRunnerReviewClient
+    try{return Get-CafeRunnerProviderObservationWithClient $Enabled $RunId $PublisherSource $Token $client}
+    finally{$client.Dispose()}
 }
 
 # There is deliberately no exported production transport or mutation entry.
