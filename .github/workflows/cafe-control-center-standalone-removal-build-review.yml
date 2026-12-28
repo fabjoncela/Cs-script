@@ -6,6 +6,7 @@ on:
       - 'launcher/control-center/native/StandaloneRemoval*'
       - 'launcher/control-center/native/*StandaloneRemovalReview*.ps1'
       - 'launcher/control-center/Test-CafeCenterStandaloneRemovalCoreReview.ps1'
+      - 'launcher/control-center/Test-CafeCenterStandaloneShortcutLeaseReview.ps1'
   workflow_dispatch:
     inputs:
       approved_source_sha:
@@ -42,6 +43,9 @@ jobs:
       - name: Same-core native disposable registration rollback and exact link/key removal
         shell: powershell
         run: ./launcher/control-center/Test-CafeCenterStandaloneRemovalCoreReview.ps1
+      - name: Real disposable COM shortcut and exact held identity transition
+        shell: powershell
+        run: ./launcher/control-center/Test-CafeCenterStandaloneShortcutLeaseReview.ps1
   candidate:
     if: github.repository == 'fabjoncela/Cs-script' && github.actor == 'fabjoncela' && github.triggering_actor == 'fabjoncela' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.sha == inputs.approved_source_sha && inputs.confirmation == 'BUILD-STANDALONE-REMOVAL-NO-INSTALL'
     needs: source-fixture
