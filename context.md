@@ -943,3 +943,15 @@ fence and checks that a held module rejects competing write/delete and ancestor
 rename, then permits rename after release. It runs only in a disposable temp
 tree; hosted CI still needs to run on the exact reviewed source.
 Actual local Center admission and standalone uninstall remain separately gated.
+
+
+### Core 28.2 manual hosted pilot review
+The exact retained Core 28.2 runtime and setup from source b32b7c1b
+and build run 52308715080 are independently verified build-only candidates.
+The manual pilot accepts only the first genuine owner attempt, checks their
+lightweight candidate tag and exact outer/inner hashes, and uses the
+immutable Core 27.3 prior pair. The prior runtime annotation is pinned to
+the exact one-hop commit and Setup uses the exact direct tag. Setup, Update
+and Rollback receipts must agree; hosted evidence and protected promotion
+remain separate. No routine release plan change, publication, or install
+on an actual Cafe PC is implied.
