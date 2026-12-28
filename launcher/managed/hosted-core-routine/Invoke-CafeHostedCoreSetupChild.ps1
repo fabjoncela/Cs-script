@@ -9,7 +9,7 @@ param([Parameter(Mandatory)][ValidatePattern('\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z'
       [ValidatePattern('\A[a-f0-9]{64}\z')][string]$CompanionSha256,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$CompanionProofSha256,
       [ValidatePattern('\A[a-f0-9]{40}\z')][string]$RepairSource,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$RepairSha256,
       [ValidatePattern('\A[a-f0-9]{64}\z')][string]$RepairProofSha256,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$RestoreSha256,
-      [ValidatePattern('\A[a-f0-9]{64}\z')][string]$RestoreProofSha256,[switch]$IndependentStartupReview,[switch]$MatchedStartupReview,[switch]$DiagnosticStagesReview,[switch]$CombinedFunctionalReview,[switch]$Post370ComparisonReview,[switch]$Manual282Review,[switch]$Entry273Review)
+      [ValidatePattern('\A[a-f0-9]{64}\z')][string]$RestoreProofSha256,[switch]$IndependentStartupReview,[switch]$MatchedStartupReview,[switch]$DiagnosticStagesReview,[switch]$CombinedFunctionalReview,[switch]$Post370ComparisonReview,[switch]$Manual282Review,[switch]$Entry273Review,[switch]$Repair273Review)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $background=$Scenario -cin @('BackgroundDecline','BackgroundAccept','BackgroundRollback','BackgroundRecoveryRestore')
@@ -144,7 +144,12 @@ try{
        -not $CompanionVersion -or [version]$CompanionVersion -le [version]'2026.12.24.18' -or -not $CompanionSource -or $CompanionSource -ceq $FirstSource -or -not $CompanionSha256 -or -not $CompanionProofSha256)){
         throw 'Wrong companion status fixture proof coordinates.'
     }
-    if($Scenario -ceq 'RepairHandoff' -and (-not $Published -or -not (($FirstVersion -ceq '2026.12.24.6' -and $FirstSource -ceq 'd0f715540e22993ba20dcfc0cc760745d97ca7f1') -or ($FirstVersion -ceq '2026.12.24.5' -and $FirstSource -ceq '9d8281df616ec13e469eecd5aeff0606e859205e')) -or -not $RepairSource -or -not $RepairSha256 -or -not $RepairProofSha256 -or -not $RestoreSha256 -or -not $RestoreProofSha256)){
+    if($Repair273Review -and (-not $Published -or $Scenario -cne 'RepairHandoff' -or $Entry273Review -or $Manual282Review -or $IndependentStartupReview -or $MatchedStartupReview -or $DiagnosticStagesReview -or $CombinedFunctionalReview -or $Post370ComparisonReview -or
+       $FirstVersion -cne '2026.12.26.10' -or $FirstSource -cne 'd02cce218c6dd93d3a8d885b1a891c10ec77b261' -or
+       $RepairSource -cne 'a1c1e4e56539af55f92d3adf8cf2d95a1efbf3df' -or
+       $RepairSha256 -cne 'db057c218276123f483594cdc5d33bab004ddbcad4977b30b6ff079e540432d8' -or $RepairProofSha256 -cne '4f141cf9f8ec3c5e7cde811e434628991844bed3ea54776cb23ef68ef29ca1fb' -or
+       $RestoreSha256 -cne '5bf083e827d0aaae1fcb06d161c8b052b096219f1269ee82d69337b88be3a98d' -or $RestoreProofSha256 -cne '304bef92b0a3f6d2025c28f78c30ff4f8f5a872f517ac04dd3dd28f6f0fae6fa')){throw 'Wrong exact Core 27.3 repair handoff proof coordinates.'}
+    if($Scenario -ceq 'RepairHandoff' -and -not $Repair273Review -and (-not $Published -or -not (($FirstVersion -ceq '2026.12.24.6' -and $FirstSource -ceq 'd0f715540e22993ba20dcfc0cc760745d97ca7f1') -or ($FirstVersion -ceq '2026.12.24.5' -and $FirstSource -ceq '9d8281df616ec13e469eecd5aeff0606e859205e')) -or -not $RepairSource -or -not $RepairSha256 -or -not $RepairProofSha256 -or -not $RestoreSha256 -or -not $RestoreProofSha256)){
         throw 'Wrong repair handoff fixture proof coordinates.'
     }
     $env:LOCALAPPDATA=$local
@@ -276,6 +281,10 @@ try{
         $tp=@{VerifierPath=$inputs.VerifierPath;TrustedRootPath=$inputs.TrustedRootPath;
             IndependentVerifierSha256=$inputs.IndependentVerifierSha256;IndependentRootSha256=$inputs.IndependentRootSha256}
         Invoke-HostedCoreBackgroundOfferTrial $Scenario $version $source $NextVersion $NextSource $repo $PSScriptRoot $ExpectedSid $tp
+    }elseif($Repair273Review){
+        $phase='genuine attended Core 27.3 repair handoff trial'
+        . (Join-Path $PSScriptRoot 'Invoke-HostedCoreRepair273HandoffTrial.ps1')
+        Invoke-HostedCoreRepair273HandoffTrial -ExpectedSid $ExpectedSid -FixtureRoot $PSScriptRoot
     }elseif($Scenario -ceq 'RepairHandoff'){
         $phase='genuine attended repair handoff trial'
         . (Join-Path $PSScriptRoot 'Invoke-HostedCoreRepairHandoffTrial.ps1')

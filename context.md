@@ -1015,3 +1015,15 @@ uses an allowed comma and the exact manual 28.2 supervisor branch;
 the dedicated source fixture verifies Setup, Update, and both Rollback
 receipt labels against the actual producers and log grammar. Neither
 failed run constitutes publication authority.
+
+### Core 27.3 fixed repair companion attended smoke (review only)
+The independently verified build-only Repair and Restore companions for the
+exact original Core 26.10 enrollment remain separate from the published
+runtime and setup. The owner-only first-attempt hosted smoke checks the exact
+retained build 52188935182, both closed three-file companion artifacts and both
+immutable Core release pairs. A separate disposable standard-user observer
+verifies the CMD and embedded native helper proof, real default-No decline,
+explicit Yes and Restore, unchanged retained runtime/shortcut, and the actual
+existing shortcut window. Historical smoke routes stay unchanged. This is a
+source review until the actual hosted run succeeds; it is not distribution,
+owner PC installation, or publication authority.
