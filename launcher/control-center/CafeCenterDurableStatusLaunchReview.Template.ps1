@@ -9,7 +9,7 @@ function Test-CafeCenterDurableLaunchPolicyReview($Policy){
     if($Policy.schema -isnot [int] -or $Policy.schema -ne 1 -or $Policy.status -cne 'IndependentHolderAdmitted'){return $false}
     foreach($name in 'holderSha256','proofSha256','holderSource'){if($Policy.$name -isnot [string]){return $false}}
     return ($Policy.holderSha256 -cmatch '\A[a-f0-9]{64}\z' -and $Policy.proofSha256 -cmatch '\A[a-f0-9]{64}\z' -and $Policy.holderSource -cmatch '\A[a-f0-9]{40}\z' -and
-            $Policy.holderBytes -is [int] -and $Policy.holderBytes -gt 0 -and $Policy.holderBytes -le 512KB -and $Policy.proofBytes -is [int] -and $Policy.proofBytes -gt 0 -and $Policy.proofBytes -le 2MB)
+            $Policy.holderBytes -is [int] -and $Policy.holderBytes -gt 0 -and $Policy.holderBytes -le 256KB -and $Policy.proofBytes -is [int] -and $Policy.proofBytes -gt 0 -and $Policy.proofBytes -le 4MB)
 }
 function Assert-CafeCenterDurableLaunchPathReview([string]$Path,[bool]$Directory){
     if([IO.Path]::GetFullPath($Path) -ine $Path -or [IO.DriveInfo]::new([IO.Path]::GetPathRoot($Path)).DriveType -ne [IO.DriveType]::Fixed){throw 'Exact durable status path unavailable.'}

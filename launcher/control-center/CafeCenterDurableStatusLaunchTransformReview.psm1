@@ -13,8 +13,8 @@ function Get-DurableRoutePolicy([string]$Text){
        $p.holderSha256 -isnot [string] -or $p.holderSha256 -cnotmatch '\A[a-f0-9]{64}\z' -or
        $p.proofSha256 -isnot [string] -or $p.proofSha256 -cnotmatch '\A[a-f0-9]{64}\z' -or
        $p.holderSource -isnot [string] -or $p.holderSource -cnotmatch '\A[a-f0-9]{40}\z' -or
-       $p.holderBytes -isnot [int] -or $p.holderBytes -lt 1 -or $p.holderBytes -gt 512KB -or
-       $p.proofBytes -isnot [int] -or $p.proofBytes -lt 1 -or $p.proofBytes -gt 2MB -or
+       $p.holderBytes -isnot [int] -or $p.holderBytes -lt 1 -or $p.holderBytes -gt 256KB -or
+       $p.proofBytes -isnot [int] -or $p.proofBytes -lt 1 -or $p.proofBytes -gt 4MB -or
        (ConvertTo-Json -InputObject $p -Compress) -cne $Text){throw 'Closed reviewed durable holder policy differs.'}
     return $p
 }
