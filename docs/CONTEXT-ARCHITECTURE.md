@@ -463,8 +463,21 @@ Agent readiness is not yet established (or the Open Cafe route is currently
 unavailable); green completion requires a fresh post-confirmation check-in
 and idle ready state. Only the existing current Open Cafe availability
 check can display "safe to open"; the action still performs every existing
-verification and activity/desktop gate. Parent loss, quitting, wrong build
-and expiry hide the indication. No new popup, command, persisted flag,
+verification and activity/desktop gate. The Open Cafe menu item itself is
+gray and reads "Open Cafe (is updating)" while the confirmed exact trial
+still awaits the first fresh same-build idle readiness. Unknown/mismatched
+or stale/failed connectivity during the bounded wait is disabled with
+"update status unavailable", not invented ongoing progress. A fresh exact
+readiness check settles this in-memory witness; unrelated subsequent busy
+activity returns the ordinary menu availability rather than making the
+update appear to restart. If the five-minute status horizon expires without
+readiness, no completion is claimed and the original independently verified
+local Open Cafe availability applies; an unreachable dashboard cannot
+indefinitely prevent an otherwise verified local launch.
+Menu opening, update transition while visible and click all respect this
+inhibition, without removing any existing verified launch gate. Parent loss,
+quitting, wrong build and expiry hide the separate confirmation indication.
+No new popup, command, persisted flag,
 network call, timer, pairing/Starter change or status wire field is added.
 The installed Controller V1 IdleUpdatePoll Boolean cannot distinguish
 discovery/staging from ordinary idle or a separate Starter offer, and the
