@@ -61,8 +61,11 @@ A committed transition must use an atomic compare-and-set against exact current
 epoch, predecessor receipt digest and Controller image, with verified candidate
 proof, logical Starter inventory digest and deterministic negotiated schema and
 capabilities. Bind the exact owner-approved intent to one durable operation ID;
-identical genuine retries return its original immutable receipt, whereas
-different contents or stale predecessor refuse. A lost acknowledgement is
+identical genuine retries from the authenticated current owner and same current
+pair return the original immutable receipt as historical evidence only, never
+authority. Check that exact operation ID and contents before any new CAS;
+different contents, revoked or changed pair/owner, or stale predecessor for a
+new operation refuse. A lost acknowledgement is
 resolved by reading the actual committed ledger receipt, never replaying a
 migration or assuming it failed. Retain predecessor evidence; rollback is a
 separate exact authenticated transition to a compatible retained reader with a
