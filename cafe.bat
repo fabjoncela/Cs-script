@@ -8324,6 +8324,25 @@ function Save-ProfileSettings {
     Write-Log "Profile settings saved locally: $script:ProfileSettingsPath"
 }
 
+# Paint a small local shell while the remaining dashboard source initializes.
+$script:CafeStartupShell=$null
+if(-not $script:CafeLauncherTestMode -and -not $env:CAFE_WEB_ACTION -and -not $env:CAFE_HOME_ACTION -and -not $env:CAFE_HOME_PLAY_V2_ACTION -and [Environment]::UserInteractive){
+    try{
+        $script:CafeStartupShell=New-Object System.Windows.Forms.Form
+        $script:CafeStartupShell.Text='CafeLauncher'
+        $script:CafeStartupShell.ClientSize=[Drawing.Size]::new(1080,825)
+        $script:CafeStartupShell.StartPosition='CenterScreen'
+        $script:CafeStartupShell.BackColor=[Drawing.Color]::FromArgb(17,20,25)
+        $loading=New-Object System.Windows.Forms.Label
+        $loading.Dock='Fill';$loading.Text='Building Cafe menu...';$loading.TextAlign='MiddleCenter'
+        $loading.ForeColor=[Drawing.Color]::FromArgb(225,232,240)
+        $loading.Font=New-Object System.Drawing.Font('Segoe UI',14,[Drawing.FontStyle]::Regular)
+        $script:CafeStartupShell.Controls.Add($loading)
+        $script:CafeStartupShell.Show()
+        [Windows.Forms.Application]::DoEvents()
+    }catch{$script:CafeStartupShell=$null}
+}
+
 $script:ProfileSettingsLoadTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Local profile settings load' -Group Startup
 try {
     Load-ProfileSettings
@@ -13045,7 +13064,10 @@ $script:DashboardPalette=@{
 # Modern CafeLauncher dashboard.
 $script:DashboardConstructionTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Dashboard construction' -Group Startup
 $script:DashboardLayoutTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Dashboard layout' -Group Startup
-$form=New-Object System.Windows.Forms.Form
+if($script:CafeStartupShell -and -not $script:CafeStartupShell.IsDisposed){
+    $form=$script:CafeStartupShell
+    $form.Controls.Clear()
+}else{$form=New-Object System.Windows.Forms.Form}
 try{$form.Icon=[Drawing.Icon]::new([IO.MemoryStream]::new([Convert]::FromBase64String('AAABAAEAICAAAAEAIADZAAAAFgAAAIlQTkcNChoKAAAADUlIRFIAAAAgAAAAIAIDAAAADhSSZwAAAAlQTFRFAAAAFB0o7Pb/Kc793QAAAAF0Uk5TAEDm2GYAAAB+SURBVHjaZZCxDYUwDERD4xGQYBqWOBepacI0KX42IIU9JcZIDuJf9WRd4junNDQBm8Os+vPB0VjuEXUgV4O1AXwaFJiKWfoNeRtATYWFayKoZEVNKzqOjNOhsMFiYP79DSpf+HrieXxIBr6CWocv/c8TUUf4qBMFo/I4wqMLHHtQFfef5A4AAAAASUVORK5CYII=')));$form.Add_Disposed({param($o)try{$o.Icon.Dispose()}catch{}})}catch{}
 $form.Text=if($script:CafeLauncherTestMode){'TEST BUILD | CafeLauncher | CS2 Setup Center'}else{'CafeLauncher | CS2 Setup Center'}
 $form.ClientSize=New-Object System.Drawing.Size(1080,825)
@@ -14611,7 +14633,7 @@ function Start-CafeInitialProfileRefresh {
         $script:StartupProfileTimer.Interval=100
         $script:StartupProfileTimer.Add_Tick({Complete-CafeInitialProfileRefresh})
         $script:StartupProfileTimer.Start()
-    }catch{if(Get-Variable StartupProfileJob -Scope Script -ErrorAction SilentlyContinue){Remove-Job $script:StartupProfileJob -Force;Remove-Variable StartupProfileJob -Scope Script};$script:ProfileRefreshStatus['FabMode']='LocalFallback';Set-CafeCloudReadSourceDisplay LocalFallback;Complete-CafeTimingOperation $script:InitialProfileRefreshTimingId Failed;Complete-CafeStartupPart $true}
+    }catch{if(Get-Variable StartupProfileJob -Scope Script -ErrorAction SilentlyContinue){Remove-Job $script:StartupProfileJob -Force;Remove-Variable StartupProfileJob -Scope Script};$script:ProfileRefreshStatus['FabMode']='LocalFallback';Set-CafeCloudReadSourceDisplay LocalFallback;Complete-CafeTimingOperation $script:InitialProfileRefreshTimingId Failed;Set-CafeProfileStartupControlsReady;Complete-CafeStartupPart $true}
 }
 function Complete-CafeInitialProfileRefresh {
     if($script:StartupProfileJob.State -notin @('Completed','Failed','Stopped') -or -not $form.Enabled){return}
@@ -14628,8 +14650,25 @@ function Complete-CafeInitialProfileRefresh {
     }catch{
         if(-not $script:StartupProfileInvalid){$script:ProfileRefreshStatus['FabMode']='LocalFallback';Set-CafeCloudReadSourceDisplay LocalFallback;Update-SelectedProfileCard -Name 'FabMode'}
         Complete-CafeTimingOperation $script:InitialProfileRefreshTimingId Failed
-    }finally{Remove-Job $script:StartupProfileJob -Force;Remove-Variable StartupProfileJob -Scope Script;Complete-CafeStartupPart $true}
+    }finally{Remove-Job $script:StartupProfileJob -Force;Remove-Variable StartupProfileJob -Scope Script;Set-CafeProfileStartupControlsReady;Complete-CafeStartupPart $true}
 }
+$script:ProfileStartupControlsReady=$false
+function Set-CafeProfileStartupControlsReady {
+    $script:ProfileStartupControlsReady=$true
+    if($script:ProfileSelector -and -not $script:ProfileSelector.IsDisposed){$script:ProfileSelector.Enabled=$true}
+    foreach($control in @($script:ProfileDashboardButtons.Values)){if($control -and -not $control.IsDisposed){$control.Enabled=$true}}
+    if($script:DashboardActionCardStatus -and -not $script:DashboardActionCardStatus.IsDisposed){
+        $script:DashboardActionCardStatus.Text='READY'
+        $script:DashboardActionCardStep.Text='Initial profile check finished; actions check their own current requirements when clicked.'
+    }
+}
+if($script:ProfileSelector){$script:ProfileSelector.Enabled=$false}
+foreach($control in @($script:ProfileDashboardButtons.Values)){if($control){$control.Enabled=$false}}
+if($script:DashboardActionCardStatus){
+    $script:DashboardActionCardStatus.Text='CHECKING'
+    $script:DashboardActionCardStep.Text='Waiting for the initial profile check...'
+}
+
 $script:DashboardFinalizationTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Dashboard finalization' -Group Startup
 function Set-CafeInlineLoadingMark($Label){
     $Label.Padding=[Windows.Forms.Padding]::new(28,0,0,0)
@@ -14696,6 +14735,10 @@ $form.Add_Shown({
 if(Test-Path Function:Start-CafeGitHubCoreBackgroundUpdateBanner){$form.Add_Shown({Start-CafeGitHubCoreBackgroundUpdateBanner $form $subtitle})}
 Complete-CafeTimingOperation -Id $script:DashboardFinalizationTimingId -Outcome 'Success'
 Write-CafeStageMarker 'FormConstructed'
+if($script:CafeStartupShell -and -not $script:CafeStartupShell.IsDisposed){
+    $form.Hide()
+    $script:CafeStartupShell=$null
+}
 try{[void]$form.ShowDialog()}finally{
     if(Get-Variable CafeStageStream -Scope Script -EA Ignore){try{$script:CafeStageStream.Dispose()}catch{}}
 }
