@@ -10,6 +10,29 @@ Add-Type -AssemblyName System.Security
 $module=Import-Module (Join-Path $PSScriptRoot 'CafeStarterPreservationPreflightReview.psm1') -PassThru -DisableNameChecking
 if((& $module {Invoke-CafeDormantPreservationOwnerPreflight $null}) -cne 'NativeBootUnavailableNoAuthority'){throw 'Missing native boot was accepted.'}
 $first=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubStarterFirstEnrollment.psm1') -PassThru -DisableNameChecking
+# Native scheduler read-only check: exact fixed task in the actual scheduler.
+# Never register, start, stop, remove or inspect task actions/credentials.
+& $module {
+    $missing=-2147024894
+    foreach($e in @([IO.FileNotFoundException]::new(),[Runtime.InteropServices.COMException]::new('fixture',$missing))){
+        if(-not (Test-CafeDormantMissingStarterTaskException $e)){throw 'Exact missing task HRESULT refused.'}
+    }
+    foreach($e in @([Runtime.InteropServices.COMException]::new('fixture',2),[Runtime.InteropServices.COMException]::new('fixture',-2147024891),[IO.IOException]::new('fixture',$missing),[UnauthorizedAccessException]::new(),[Exception]::new('fixture',[IO.FileNotFoundException]::new()))){
+        if(Test-CafeDormantMissingStarterTaskException $e){throw 'Other task failure admitted as absence.'}
+    }
+    $folderFixture=[pscustomobject]@{Seen=''}
+    $folderFixture|Add-Member ScriptMethod GetTask {param($path)$this.Seen=$path;return [pscustomobject]@{}}
+    if((Get-CafeDormantStarterTaskState $folderFixture) -cne 'Present' -or $folderFixture.Seen -cne '\CafeLauncherManagedHomeStarter'){throw 'Present/route fixture mismatch.'}
+    $badFolder=[pscustomobject]@{}
+    $badFolder|Add-Member ScriptMethod GetTask {param($path)throw [UnauthorizedAccessException]::new()}
+    if((Get-CafeDormantStarterTaskState $badFolder) -cne 'Unknown'){throw 'Unknown folder lookup admitted.'}
+    $service=New-Object -ComObject Schedule.Service
+    $service.Connect()
+    $folder=$service.GetFolder('\')
+    $taskCommand=$ExecutionContext.InvokeCommand.GetCommand('Get-CafeDormantStarterTaskState',[Management.Automation.CommandTypes]::Function)
+    $actual={& $taskCommand $folder}.GetNewClosure()
+    if((& $actual) -cne 'Absent'){throw 'Actual WinPS5.1 absent fixed Starter task not proven; do not modify scheduler.'}
+}
 # Response shape only, no network call or owner credentials.
 & $module {
     if((Get-CafeDormantPreflightResult 'LocalProtectedEvidenceVerifiedNoAuthority' $false $true) -cne 'LocalNativeEvidenceVerifiedNoAuthority'){throw 'Local adapter category mismatch'}

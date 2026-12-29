@@ -173,6 +173,16 @@ function Get-CafeDormantPreflightResult($Local,[bool]$ReadBackend,[bool]$Fresh){
     if($ReadBackend -and $Local -ceq 'LocalAndBackendEvidenceVerifiedNoAuthority'){return 'StarterPreservationPreflightOnly'}
     return 'NativeEvidenceUnavailableNoAuthority'
 }
+function Test-CafeDormantMissingStarterTaskException($Exception){
+    # Only the exact native HRESULT from the fixed GetTask call can prove
+    # absence; never infer it from low bits, error text, a missing COM service,
+    # or any nested/other exception.
+    return (($Exception -is [IO.FileNotFoundException] -or $Exception -is [Runtime.InteropServices.COMException]) -and $Exception.HResult -eq -2147024894)
+}
+function Get-CafeDormantStarterTaskState($Folder){
+    try{$null=$Folder.GetTask('\CafeLauncherManagedHomeStarter');return 'Present'}
+    catch{if(Test-CafeDormantMissingStarterTaskException $_.Exception){return 'Absent'};return 'Unknown'}
+}
 function Invoke-CafeDormantPreservationOwnerPreflight($Boot,[switch]$ReadBackend){
     # Future native adapter seam, not an invocation route. An independently
     # admitted Controller/owner helper must supply the actual live held boot,
@@ -212,6 +222,7 @@ function Invoke-CafeDormantPreservationOwnerPreflight($Boot,[switch]$ReadBackend
         $migrationContext=& $migration {param($m,$r,$o,$p,$c) Get-CafeStarterMigrationIdentity $m $r $o $p $c} $managed $remote $owner $pairTag $script:Controller
         $first=$script:First;$markerCommand=$ExecutionContext.InvokeCommand.GetCommand('Test-CafeDormantRecoveryMarkersAbsent',[Management.Automation.CommandTypes]::Function)
         $gate=[ordered]@{Category='NativeQuiescenceUnavailableNoAuthority'}
+        $taskCommand=$ExecutionContext.InvokeCommand.GetCommand('Get-CafeDormantStarterTaskState',[Management.Automation.CommandTypes]::Function)
         $fresh={
             try{
                 $gate.Category='NativeQuiescenceSeedRejected'
@@ -225,8 +236,9 @@ function Invoke-CafeDormantPreservationOwnerPreflight($Boot,[switch]$ReadBackend
                 try{if($list.Count){return $false}}finally{foreach($p in $list){$p.Dispose()}}
                 $gate.Category='NativeQuiescenceTaskUnknown'
                 $service=New-Object -ComObject Schedule.Service;$service.Connect();$folder=$service.GetFolder('\')
-                try{$null=$folder.GetTask('\CafeLauncherManagedHomeStarter');$gate.Category='NativeQuiescenceTaskPresent';return $false}
-                catch [Runtime.InteropServices.COMException]{if(($_.Exception.HResult -band 65535) -ne 2){return $false}}
+                $taskState=& $taskCommand $folder
+                if($taskState -ceq 'Present'){$gate.Category='NativeQuiescenceTaskPresent';return $false}
+                if($taskState -cne 'Absent'){return $false}
                 $gate.Category='NativeQuiescenceMigrationGateRefused'
                 return ((& $migration {param($m) Get-CafeStarterMigrationEnrollmentGate $m} $migrationContext) -ceq 'HistoricalRetiredReviewed')
             }catch{return $false}
