@@ -8777,6 +8777,10 @@ function Refresh-ProfileFromBackend {
 function Confirm-LocalProfileApply {
     param([Parameter(Mandatory=$true)][string]$ProfileName,[Parameter(Mandatory=$true)][string]$Source,
         [ValidateSet('apply','edit')][string]$Action='apply')
+    if($Action -eq 'apply' -and $Source -cne 'Backend'){
+        Write-Log "$ProfileName action blocked: current primary-backend profile data is required; source was $Source." 'WARN'
+        return $false
+    }
     if($Source -notin @('LocalPending','LocalFallback','GitHubMirror')){return $true}
     $revision=0
     if($script:BackendSnapshots.ContainsKey($ProfileName)){$revision=[int]$script:BackendSnapshots[$ProfileName].Revision}
@@ -13001,9 +13005,7 @@ function Invoke-GraphicsOnly {
         if(-not (Confirm-LocalProfileApply -ProfileName $ModeName -Source $cloudSnapshot.Source)){return}
         $preset=$cloudSnapshot.Graphics
     }else{
-        $localPath=Join-Path $env:LOCALAPPDATA ('CafeLauncher\graphics-cache\'+$ModeName+'.json')
-        if(-not (Confirm-CS2GraphicsPresetUse -ModeName $ModeName -Path $localPath)){throw 'Apply Graphics canceled; current cloud preset could not be verified.'}
-        $preset=Get-ProfileGraphicsPreset -ProfileName $ModeName -Canonical
+        throw ('Apply Graphics stopped: current backend graphics data could not be verified for '+$ModeName+'.')
     }
     Invoke-CafeGraphicsPresetCore -ModeName $ModeName -Preset $preset -ModulePath $modulePath | Out-Null
     } catch {
@@ -14614,8 +14616,9 @@ $script:ProfileRefreshStatus['FabMode']='Checking'
 Update-SelectedProfileCard -Name 'FabMode'
 function Start-CafeInitialProfileRefresh {
     $script:InitialProfileRefreshTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Initial selected profile refresh' -Group Startup
-    if($script:PendingSync['FabMode']){Set-CafeCloudReadSourceDisplay LocalPending;Complete-CafeTimingOperation $script:InitialProfileRefreshTimingId;Complete-CafeStartupPart $true;return}
+    if($script:PendingSync['FabMode']){Set-CafeCloudReadSourceDisplay LocalPending;Complete-CafeTimingOperation $script:InitialProfileRefreshTimingId;Set-CafeProfileStartupControlsReady;Complete-CafeStartupPart $true;return}
     $script:StartupProfileToken=Get-CafeStartupProfileToken
+    $script:StartupProfileDeadlineUtc=[datetime]::UtcNow.AddSeconds(20)
     $script:StartupProfileInvalid=$false
     try{
         $definitions=$(foreach($name in @('Get-CafeHttpBytes','ConvertFrom-CafeCloudJson','Assert-CafeCloudSnapshot','ConvertTo-CafeGraphicsPreset','Expand-CafeFeatureSource','Get-CafeCS2CfgSensitivity','ConvertTo-CafeCS2Sensitivity','Get-CafeBackendSnapshotData','Get-CafeMirrorSnapshotData')){
@@ -14636,10 +14639,24 @@ function Start-CafeInitialProfileRefresh {
     }catch{if(Get-Variable StartupProfileJob -Scope Script -ErrorAction SilentlyContinue){Remove-Job $script:StartupProfileJob -Force;Remove-Variable StartupProfileJob -Scope Script};$script:ProfileRefreshStatus['FabMode']='LocalFallback';Set-CafeCloudReadSourceDisplay LocalFallback;Complete-CafeTimingOperation $script:InitialProfileRefreshTimingId Failed;Set-CafeProfileStartupControlsReady;Complete-CafeStartupPart $true}
 }
 function Complete-CafeInitialProfileRefresh {
-    if($script:StartupProfileJob.State -notin @('Completed','Failed','Stopped') -or -not $form.Enabled){return}
+    if(-not $form.Enabled){return}
+    if($script:StartupProfileJob.State -notin @('Completed','Failed','Stopped')){
+        if(-not $script:StartupProfileDeadlineUtc -or [datetime]::UtcNow -lt $script:StartupProfileDeadlineUtc){return}
+        $script:StartupProfileInvalid=$true
+        try{Stop-Job $script:StartupProfileJob -ErrorAction SilentlyContinue}catch{}
+        $script:ProfileRefreshStatus['FabMode']='LocalFallback';Set-CafeCloudReadSourceDisplay LocalFallback
+        $script:StartupProfileTimer.Stop();$script:StartupProfileTimer.Dispose()
+        try{Remove-Job $script:StartupProfileJob -Force}catch{}
+        Remove-Variable StartupProfileJob -Scope Script -ErrorAction SilentlyContinue
+        Complete-CafeTimingOperation $script:InitialProfileRefreshTimingId Failed
+        Set-CafeProfileStartupControlsReady;Complete-CafeStartupPart $true
+        return
+    }
     $script:StartupProfileTimer.Stop();$script:StartupProfileTimer.Dispose()
     try{
         if($script:StartupProfileInvalid -or $script:SelectedProfile -cne 'FabMode' -or $script:PendingSync['FabMode'] -or (Get-CafeStartupProfileToken) -cne $script:StartupProfileToken){
+            if($script:PendingSync['FabMode']){$script:ProfileRefreshStatus['FabMode']='LocalPending'}
+            elseif($script:ProfileRefreshStatus['FabMode'] -eq 'Checking'){$script:ProfileRefreshStatus['FabMode']='LocalFallback'}
             Complete-CafeTimingOperation $script:InitialProfileRefreshTimingId Skipped;return
         }
         $snapshot=Receive-Job $script:StartupProfileJob -ErrorAction Stop
@@ -14655,20 +14672,15 @@ function Complete-CafeInitialProfileRefresh {
 $script:ProfileStartupControlsReady=$false
 function Set-CafeProfileStartupControlsReady {
     $script:ProfileStartupControlsReady=$true
+    $selected=[string]$script:SelectedProfile
+    $profileStatus=[string]$script:ProfileRefreshStatus[$selected]
     if($script:ProfileSelector -and -not $script:ProfileSelector.IsDisposed){$script:ProfileSelector.Enabled=$true}
     foreach($control in @($script:ProfileDashboardButtons.Values)){if($control -and -not $control.IsDisposed){$control.Enabled=$true}}
     if($script:DashboardActionCardStatus -and -not $script:DashboardActionCardStatus.IsDisposed){
-        $script:DashboardActionCardStatus.Text='READY'
-        $script:DashboardActionCardStep.Text='Initial profile check finished; actions check their own current requirements when clicked.'
+        $script:DashboardActionCardStatus.Text=if($profileStatus -ceq 'Backend'){'READY'}else{'OFFLINE'}
+        $script:DashboardActionCardStep.Text=if($profileStatus -ceq 'Backend'){'Backend verified; action checks still run.'}else{'Primary-backend profile not verified; actions recheck before applying.'}
     }
 }
-if($script:ProfileSelector){$script:ProfileSelector.Enabled=$false}
-foreach($control in @($script:ProfileDashboardButtons.Values)){if($control){$control.Enabled=$false}}
-if($script:DashboardActionCardStatus){
-    $script:DashboardActionCardStatus.Text='CHECKING'
-    $script:DashboardActionCardStep.Text='Waiting for the initial profile check...'
-}
-
 $script:DashboardFinalizationTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Dashboard finalization' -Group Startup
 function Set-CafeInlineLoadingMark($Label){
     $Label.Padding=[Windows.Forms.Padding]::new(28,0,0,0)
