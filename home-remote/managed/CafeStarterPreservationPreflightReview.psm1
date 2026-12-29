@@ -182,9 +182,9 @@ function Invoke-CafeDormantPreservationOwnerPreflight($Boot,[switch]$ReadBackend
     try{
         if(-not $Boot -or $Boot.Status -cne 'BootRuntimeVerifiedHeld' -or $Boot.ControllerReview -or $Boot.UpdateTrial -or
            -not $Boot.UpdateState -or $Boot.UpdateState.Pending -or
-           $Boot.UpdateState.Active -cne '2026.12.29.2' -or $Boot.UpdateState.Source -cne '26e4c4a9ee930d570d8fe572b03402167e3b5686' -or
-           $Boot.Record.controller -cne $script:Controller -or $Boot.Slot.Version -cne '2026.12.29.2' -or
-           $Boot.Slot.SourceSha -cne '26e4c4a9ee930d570d8fe572b03402167e3b5686'){return 'NativeBootUnavailableNoAuthority'}
+           $Boot.UpdateState.Active -cne '2026.12.29.3' -or $Boot.UpdateState.Source -cne '9449bd0b6ad65732d6f50f78c50e031477f6afef' -or
+           $Boot.Record.controller -cne $script:Controller -or $Boot.Slot.Version -cne '2026.12.29.3' -or
+           $Boot.Slot.SourceSha -cne '9449bd0b6ad65732d6f50f78c50e031477f6afef'){return 'NativeBootUnavailableNoAuthority'}
         $signIn=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubHomeSignIn.psm1') -PassThru -DisableNameChecking
         $migration=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubStarterLegacyFence.psm1') -PassThru -DisableNameChecking
         $life=Import-Module (Join-Path $PSScriptRoot 'CafeManagedWindowsLifecycle.psm1') -PassThru -DisableNameChecking

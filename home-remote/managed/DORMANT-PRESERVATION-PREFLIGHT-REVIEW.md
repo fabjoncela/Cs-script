@@ -10,8 +10,9 @@ Controller replacement guard and active Starter retirement remain unchanged.
 Controller 2026.12.26.6 is the independently held historical build image
 `93de6e284b72ee3408f48f8bd6f4da2307a0202f936b3f3a22d974108238d894`
 (source `555e0cb0227683f16892f19279eb5c94f964e2f0`). The installed Home
-runtime 2026.12.29.2 (source `26e4c4a9ee930d570d8fe572b03402167e3b5686`)
-is separately published and confirmed; its version does not identify the
+runtime 2026.12.29.3 (source `9449bd0b6ad65732d6f50f78c50e031477f6afef`)
+is separately published immutably and confirmed on the paired PC via its
+protected Boot/selection (no pending state); its version does not identify the
 Controller. A read-only owner audit authenticated both existing Starter
 pending/accepted DPAPI inner records with the current owner, exact old
 Controller, current pairing, and all public slot hashes. Historical legacy
@@ -61,7 +62,7 @@ are only preservation evidence, not a retroactive pretrial anchor.
 The private `Invoke-CafeDormantPreservationOwnerPreflight` is deliberately
 unreachable from any current installed native entry. It requires an actual native held
 `BootRuntimeVerifiedHeld` (not an object deserialized from a status receipt),
-expected exact old Controller and .29.2 selected Home, existing protected boot
+expected exact old Controller and .29.3 selected Home, existing protected boot
 record, current non-elevated interactive owner, same held route, independently
 verified image, existing activity and desktop leases opened without create,
 held current pair, original legacy review, old Agent ownership gates, no
@@ -78,7 +79,7 @@ admission or backend acceptance.
 
 1. Independently verify a new fixed native read-only host's exact reviewed
    source/resource closure and attestation, including independently pinned old
-   Controller build and .29.2 immutable runtime. Do not run this loose module.
+   Controller build and .29.3 immutable runtime. Do not run this loose module.
    Existing old native `--home-status` on the admitted installed image is valid
    corroborating selection evidence but **not** a live held Boot/lease. The
    existing `Open-CafeCommittedGitHubHomeAtSignIn -InspectOnly` is close to the

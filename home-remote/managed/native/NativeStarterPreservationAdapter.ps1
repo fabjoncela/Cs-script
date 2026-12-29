@@ -59,12 +59,12 @@ function Invoke-StarterPreservationObserver {
         function Get-CafeCenterExactDigest([IO.FileStream]$h,[int]$max){& $review {param($f,$m) Get-CafeDormantEvidenceHash $f 1 $m} $h $max}
         $status=Read-CafeCenterFixedHomeStatusProcess $held $controller
         $old=ConvertFrom-CafeCenterHomeStatusReceipt $status $controller
-        if(-not $old -or $old.Status -cne 'HomeRuntimeVerified' -or $old.Version -cne '2026.12.29.2'){return 'StarterPreservationDeferredNoAuthority'}
+        if(-not $old -or $old.Status -cne 'HomeRuntimeVerified' -or $old.Version -cne '2026.12.29.3'){return 'StarterPreservationDeferredNoAuthority'}
         # Do not create a handoff lock or recovery state. An active old tray
         # holding the handoff is a refusal, never stopped by this host.
         $boot=Open-CafeCommittedGitHubHomeAtSignIn -PairedUserSid $owner -AuthenticatedControllerSha256 $controller -InspectOnly -ExistingHandoffOnly
-        if($boot -is [string] -or $boot.Status -cne 'BootRuntimeVerifiedHeld' -or $boot.Slot.Version -cne '2026.12.29.2' -or
-           $boot.Slot.SourceSha -cne '26e4c4a9ee930d570d8fe572b03402167e3b5686' -or $boot.Slot.LauncherSha256 -cne $old.LauncherDigest){return 'StarterPreservationDeferredNoAuthority'}
+        if($boot -is [string] -or $boot.Status -cne 'BootRuntimeVerifiedHeld' -or $boot.Slot.Version -cne '2026.12.29.3' -or
+           $boot.Slot.SourceSha -cne '9449bd0b6ad65732d6f50f78c50e031477f6afef' -or $boot.Slot.LauncherSha256 -cne $old.LauncherDigest){return 'StarterPreservationDeferredNoAuthority'}
         $observe={param($b,[bool]$read) & $review {param($boot,$read) Invoke-CafeDormantPreservationOwnerPreflight $boot -ReadBackend:$read} $b $read}.GetNewClosure()
         $confirm={
             Add-Type -AssemblyName System.Windows.Forms
