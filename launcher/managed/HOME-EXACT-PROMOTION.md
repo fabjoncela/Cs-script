@@ -91,7 +91,7 @@ production repair is considered.
 Hosted follow-up [52545000394](https://github.com/fabjoncela/Cs-script/actions/runs/52545000394)
 confirmed the actual native process exits nonzero: both fresh native
 parallel-first lanes reproduced ZIP exit 1 (138 stderr bytes, zero stdout);
-one also failed warm (83 stderr bytes). Native serial-first and every
+one also failed warm (83 stderr bytes). Native serial-first returned zero exit codes for both subjects; every
 independent direct serial cryptographic verification passed. Redirected
 native exit 0 had zero output bytes in this observation and was conservatively
 classified OutputEmpty; those receipts are not release proof authority. This
