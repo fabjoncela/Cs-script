@@ -1,4 +1,5 @@
 import copy
+import hashlib
 import os
 from pathlib import Path
 import tempfile
@@ -44,6 +45,59 @@ class ApiFixture:
         if d.WORKFLOW + "/runs" in path:
             return self.history
         raise AssertionError(path)
+
+class RecoveryFixture(ApiFixture):
+    def __init__(self):
+        super().__init__()
+        actor = {"id": 99296979,"login":"fabjoncela"}
+        self.previous = {"id":d.PRIOR_RUN,"head_sha":d.PRIOR_SOURCE,"head_branch":"main","run_attempt":1,
+                         "event":"workflow_dispatch","status":"completed","conclusion":"failure",
+                         "workflow_id":472101498,"path":".github/workflows/web-runner-retained-dispatch.yml",
+                         "created_at":"2026-12-28T23:52:27Z","updated_at":"2026-12-28T23:54:16Z",
+                         "actor":actor,"triggering_actor":actor}
+        self.own["total_count"]=2
+        self.own["workflow_runs"].append(copy.deepcopy(self.previous))
+        self.all_own=copy.deepcopy(self.own)
+        self.log=b"synthetic fixture only: Runner dispatch refused: main-source-changed\n"
+        self.jobs={"total_count":1,"jobs":[{"id":d.PRIOR_JOB,"run_id":d.PRIOR_RUN,"head_sha":d.PRIOR_SOURCE,
+                    "head_branch":"main","run_attempt":1,"name":"dispatch","status":"completed","conclusion":"failure",
+                    "started_at":"2026-12-28T23:54:10Z","completed_at":"2026-12-28T23:54:16Z",
+                    "steps":[{"name":n,"number":i,"conclusion":c,"status":"completed"} for i,n,c in (
+                        (1,"Set up job","success"),(2,"Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1","success"),
+                        (3,"Dispatch only exact one-shot protected candidate","failure"),
+                        (6,"Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1","success"),(7,"Complete job","success"))]}]}
+        self.historical_blobs=dict(d.PRIOR_BLOBS);self.candidate_blobs=dict(d.CANDIDATE_BLOBS)
+        self.compare={"status":"ahead","merge_base_commit":{"sha":d.CANDIDATE_SOURCE}}
+        self.build={"id":52159625225,"head_sha":d.CANDIDATE_SOURCE,"head_branch":"main","run_attempt":1,
+                    "event":"workflow_dispatch","status":"completed","conclusion":"success","actor":actor,"triggering_actor":actor}
+        self.art={"id":17996340348,"name":"cafe-web-runner-0.7.18-review-not-for-install","expired":False,"size_in_bytes":35932,
+                  "digest":"sha256:b5a4d858806f2ffd38298bd1dfec5ff53d68b097eca84b65eb530670bc160a56",
+                  "workflow_run":{"id":52159625225,"head_sha":d.CANDIDATE_SOURCE,"head_branch":"main"}}
+        self.arts={"total_count":1,"artifacts":[{"id":17996340348}]}
+        self.latest={"id":498859513,"tag_name":"cafelauncher-web-runner-v0.7.17","immutable":True,"draft":False,"prerelease":False}
+        self.releases=[copy.deepcopy(self.latest)]
+        self.tag=None
+        self.full_history={"total_count":0,"workflow_runs":[]}
+    def prior_refusal_log(self):return self.log
+    def request(self,path,data=None,*,public=False,missing=False):
+        if data is not None:return super().request(path,data,public=public)
+        if path==f"actions/runs/{d.PRIOR_RUN}":return self.previous
+        if path==f"actions/runs/{d.PRIOR_RUN}/attempts/1/jobs?per_page=100":return self.jobs
+        if path=="actions/workflows/web-runner-retained-dispatch.yml/runs?per_page=100":return self.all_own
+        if path.startswith("contents/"):
+            name,ref=path.removeprefix("contents/").split("?ref=",1)
+            return {"type":"file","path":name,"sha":(self.historical_blobs if ref==d.PRIOR_SOURCE else self.candidate_blobs)[name]}
+        if path.startswith("compare/"):return self.compare
+        if path=="actions/runs/52159625225":return self.build
+        if path=="actions/artifacts/17996340348":return self.art
+        if path=="actions/runs/52159625225/artifacts?per_page=100":return self.arts
+        if path=="git/ref/tags/"+d.TARGET_TAG:
+            assert missing and not public;return self.tag
+        if path=="releases?per_page=100&page=1":return self.releases
+        if path=="releases/latest":return self.latest
+        if path=="actions/workflows/"+d.WORKFLOW+"/runs?per_page=100":return self.full_history
+        return super().request(path,data,public=public)
+
 
 class DispatchTests(unittest.TestCase):
     def setUp(self):
@@ -93,6 +147,70 @@ class DispatchTests(unittest.TestCase):
             with self.assertRaises(d.Refused):d.dispatch(api,SOURCE,self.e)
             self.assertEqual(sleep.call_count,3)
         self.assertEqual(api.writes,[])
+    def test_explicit_single_reviewed_pre_post_refusal_only(self):
+        api=RecoveryFixture();env=dict(self.e,CAFE_RUNNER_RECOVERY_FAILED_RUN=str(d.PRIOR_RUN))
+        with patch.object(d,"PRIOR_LOG_BYTES",len(api.log)), patch.object(d,"PRIOR_LOG_SHA",hashlib.sha256(api.log).hexdigest()):
+            d.dispatch(api,SOURCE,env)
+        self.assertEqual(api.writes,[("actions/workflows/"+d.WORKFLOW+"/dispatches", {"ref":"main","inputs":{"expected_publisher_source":SOURCE,"receipt_sha256":d.RECEIPT}})])
+        # No generic replay, no arbitrary previous run, no third history, no
+        # canceled/uncertain/other category, no changed bytes or occupied target.
+        edits=(lambda a,e:e.pop("CAFE_RUNNER_RECOVERY_FAILED_RUN"),
+               lambda a,e:e.update(CAFE_RUNNER_RECOVERY_FAILED_RUN="123"),
+               lambda a,e:a.own.update(total_count=3),
+               lambda a,e:a.own["workflow_runs"][1].update(id=d.PRIOR_RUN+1),
+               lambda a,e:a.all_own.update(total_count=3),
+               lambda a,e:a.all_own["workflow_runs"][1].update(head_sha="0"*40),
+               lambda a,e:a.previous.update(conclusion="cancelled"),
+               lambda a,e:a.previous.update(run_attempt=2),
+               lambda a,e:a.jobs["jobs"][0].update(id=d.PRIOR_JOB+1),
+               lambda a,e:a.jobs["jobs"][0]["steps"][2].update(conclusion="success"),
+               lambda a,e:a.historical_blobs.update({next(iter(a.historical_blobs)):"0"*40}),
+               lambda a,e:setattr(a,"log",b"Runner dispatch refused: dispatch-response-uncertain"),
+               lambda a,e:a.compare.update(status="diverged"),
+               lambda a,e:a.candidate_blobs.update({next(iter(a.candidate_blobs)):"0"*40}),
+               lambda a,e:a.art.update(expired=True),
+               lambda a,e:a.arts.update(total_count=2),
+               lambda a,e:setattr(a,"tag",{}),
+               lambda a,e:a.releases.append({"id":7,"tag_name":d.TARGET_TAG,"draft":True}),
+               lambda a,e:a.releases.clear(),
+               lambda a,e:a.latest.update(immutable=False),
+               lambda a,e:a.history.update(total_count=1,workflow_runs=[{}]),
+               lambda a,e:a.full_history.update(total_count=1,workflow_runs=[{}]))
+        for edit in edits:
+            a=RecoveryFixture();e=dict(self.e,CAFE_RUNNER_RECOVERY_FAILED_RUN=str(d.PRIOR_RUN));log=a.log;edit(a,e)
+            with patch.object(d,"PRIOR_LOG_BYTES",len(log)), patch.object(d,"PRIOR_LOG_SHA",hashlib.sha256(log).hexdigest()):
+                with self.assertRaises(d.Refused):d.dispatch(a,SOURCE,e)
+            self.assertEqual(a.writes,[])
+        self.assertEqual(d.PRIOR_LOG_BYTES,16568)
+        self.assertEqual(d.PRIOR_LOG_SHA,"969d7bcde7067c47b08971daf1b90787fc0eca9f6f8cd5f3145ee8201926c508")
+
+    def test_fixed_historical_log_get_same_token_no_raw_output(self):
+        token="synthetic-actions-token-for-unit-test-only"
+        api=d.Api(token);raw=b"fixture bytes"
+        with patch.object(d,"PRIOR_LOG_BYTES",len(raw)), patch.dict(os.environ,{"GITHUB_TOKEN":"alternate", "GH_ENTERPRISE_TOKEN":"alternate"}), patch.object(d.subprocess,"run",return_value=d.subprocess.CompletedProcess([],0,raw)) as call:
+            self.assertEqual(api.prior_refusal_log(),raw)
+            args,kwargs=call.call_args
+            self.assertEqual(args[0],["gh","api","--hostname","github.com","--allow-escape-sequences",f"repos/{d.REPO}/actions/jobs/{d.PRIOR_JOB}/logs"])
+            self.assertEqual(kwargs["env"]["GH_TOKEN"],token)
+            self.assertEqual(kwargs["env"]["GH_HOST"],"github.com")
+            self.assertNotIn("GITHUB_TOKEN",kwargs["env"])
+            self.assertNotIn("GH_ENTERPRISE_TOKEN",kwargs["env"])
+            self.assertEqual(kwargs["stdout"],d.subprocess.PIPE)
+            self.assertEqual(kwargs["stderr"],d.subprocess.DEVNULL)
+            self.assertEqual(kwargs["timeout"],20)
+        for result in (d.subprocess.CompletedProcess([],1,raw),d.subprocess.CompletedProcess([],0,b"")):
+            with patch.object(d,"PRIOR_LOG_BYTES",len(raw)), patch.object(d.subprocess,"run",return_value=result), self.assertRaises(d.Refused):api.prior_refusal_log()
+        with patch.object(d.subprocess,"run",side_effect=d.subprocess.TimeoutExpired([],20)), self.assertRaises(d.Refused):api.prior_refusal_log()
+
+    def test_recovery_uncertain_post_closes_even_known_prior_lane(self):
+        api=RecoveryFixture();api.uncertain=True;env=dict(self.e,CAFE_RUNNER_RECOVERY_FAILED_RUN=str(d.PRIOR_RUN))
+        with patch.object(d,"PRIOR_LOG_BYTES",len(api.log)),patch.object(d,"PRIOR_LOG_SHA",hashlib.sha256(api.log).hexdigest()):
+            with self.assertRaises(d.Refused):d.dispatch(api,SOURCE,env)
+            self.assertEqual(len(api.writes),1)
+            api.own["total_count"]=3
+            with self.assertRaises(d.Refused):d.dispatch(api,SOURCE,env)
+            self.assertEqual(len(api.writes),1)
+
     def test_exact_candidate_ancestry_and_compilation_inputs(self):
         def getter(path):
             if path.startswith("compare/"):
