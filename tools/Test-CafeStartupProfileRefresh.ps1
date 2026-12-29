@@ -70,6 +70,7 @@ $script:ProfileTerminals=0
 $script:Rollbacks=0
 $script:UiThread=[Threading.Thread]::CurrentThread.ManagedThreadId
 $form=[pscustomobject]@{Enabled=$true}
+function Set-CafeProfileStartupControlsReady {}
 function Start-CafeTimingOperation {param($Type,$Name,$Group);return 1}
 function Complete-CafeTimingOperation {param($Id,$Outcome);$script:Outcome=$Outcome}
 function Complete-CafeStartupPart {param([bool]$Profile);if(-not $Profile){throw 'Unexpected update terminal'};$script:ProfileTerminals++}
