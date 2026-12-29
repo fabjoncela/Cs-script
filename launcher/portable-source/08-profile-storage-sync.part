@@ -56,6 +56,25 @@ function Save-ProfileSettings {
     Write-Log "Profile settings saved locally: $script:ProfileSettingsPath"
 }
 
+# Paint a small local shell while the remaining dashboard source initializes.
+$script:CafeStartupShell=$null
+if(-not $script:CafeLauncherTestMode -and -not $env:CAFE_WEB_ACTION -and -not $env:CAFE_HOME_ACTION -and -not $env:CAFE_HOME_PLAY_V2_ACTION -and [Environment]::UserInteractive){
+    try{
+        $script:CafeStartupShell=New-Object System.Windows.Forms.Form
+        $script:CafeStartupShell.Text='CafeLauncher'
+        $script:CafeStartupShell.ClientSize=[Drawing.Size]::new(1080,825)
+        $script:CafeStartupShell.StartPosition='CenterScreen'
+        $script:CafeStartupShell.BackColor=[Drawing.Color]::FromArgb(17,20,25)
+        $loading=New-Object System.Windows.Forms.Label
+        $loading.Dock='Fill';$loading.Text='Building Cafe menu...';$loading.TextAlign='MiddleCenter'
+        $loading.ForeColor=[Drawing.Color]::FromArgb(225,232,240)
+        $loading.Font=New-Object System.Drawing.Font('Segoe UI',14,[Drawing.FontStyle]::Regular)
+        $script:CafeStartupShell.Controls.Add($loading)
+        $script:CafeStartupShell.Show()
+        [Windows.Forms.Application]::DoEvents()
+    }catch{$script:CafeStartupShell=$null}
+}
+
 $script:ProfileSettingsLoadTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Local profile settings load' -Group Startup
 try {
     Load-ProfileSettings
