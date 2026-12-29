@@ -607,7 +607,8 @@ function Open-CafeCommittedGitHubHomeAtSignIn {
     param(
         [Parameter(Mandatory)][string]$PairedUserSid,
         [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$AuthenticatedControllerSha256,
-        [switch]$InspectOnly
+        [switch]$InspectOnly,
+        [switch]$ExistingHandoffOnly
     )
     # Called by the installed, independently verified Windows controller.
     # Boot arguments do not select a release or grant permission to run one.
@@ -615,10 +616,17 @@ function Open-CafeCommittedGitHubHomeAtSignIn {
     $held=$null
     $routeLock=$null
     try{
+        if($ExistingHandoffOnly -and -not $InspectOnly){return 'NotAuthorized'}
         $context=Get-CafeHomeSignInJournalContext
         $lockPath=Join-Path $context.Root 'github-home-handoff.lock'
-        & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $lockPath
-        $routeLock=[IO.FileStream]::new($lockPath,'OpenOrCreate','ReadWrite','None')
+        if($ExistingHandoffOnly){
+            & $script:Core {param($p) Assert-CafeManagedPath $p} $lockPath
+            $routeLock=[IO.FileStream]::new($lockPath,'Open','ReadWrite','None')
+            if(-not ('CafeBootstrapIdentity' -as [type]) -or -not [CafeBootstrapIdentity]::SingleRegular($routeLock.SafeFileHandle) -or $routeLock.Length -ne 0){return 'RecoveryRequired'}
+        }else{
+            & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $lockPath
+            $routeLock=[IO.FileStream]::new($lockPath,'OpenOrCreate','ReadWrite','None')
+        }
         $pending=Join-Path $context.Root 'github-home-handoff.pending'
         & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $pending
         if([IO.File]::Exists($pending)){return 'RecoveryRequired'}
@@ -642,6 +650,7 @@ function Open-CafeCommittedGitHubHomeAtSignIn {
         $routes=New-CafeManagedHomeSignInTaskRoute -PairedUserSid $PairedUserSid -ApprovedLegacyArgumentsSha256 $record.legacy -AuthenticatedControllerSha256 $AuthenticatedControllerSha256 -ExplicitConsent
         if((Get-CafeHomeSignInPosition $routes $before) -cne 'Managed'){return 'StartupRouteChanged'}
         $inControllerReview=[IO.File]::Exists($rebindReview)
+        if($ExistingHandoffOnly -and $inControllerReview){return 'RecoveryRequired'}
         if($inControllerReview){
             $review=Read-CafeControllerRebindRecovery $context $rebindReview
             if(-not (Test-CafeControllerMaintenanceMatch $context $review $before.after $AuthenticatedControllerSha256)){

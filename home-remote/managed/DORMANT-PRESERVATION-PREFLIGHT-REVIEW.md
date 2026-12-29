@@ -1,6 +1,6 @@
-# Dormant Starter in-place preservation: read-only owner preflight review
+﻿# Dormant Starter in-place preservation: read-only owner preflight review
 
-**Disconnected, source-only. No native executable, export, production caller,
+**Disconnected, source-only. No independently attested or admitted native executable, production caller,
 write, Stage, retire, rebind, Starter execution or rollback authority.** The
 strict historical classification remains `Unknown`. The old production
 Controller replacement guard and active Starter retirement remain unchanged.
@@ -34,7 +34,7 @@ The owner's authenticated private dashboard (current pairing origin HTTPS
 port 9443, GET `/?view=center`) separately showed `Starter registration: Absent`
 on Dec 29 at 15:29 UTC, while Home/Agent 29.2 were Ready. This is genuine
 read-only contemporaneous evidence, not durable native transaction authority.
-Port 9444 is a different Profile Admin service. There is no existing supported
+Port 9444 is a different Profile Admin service. As observed then, there was no deployed supported
 read-only device-authenticated Starter-registration endpoint; the existing
 `/device/starter/serve-check` POST mints a challenge and is not a read-only
 probe. Do not use a screenshot/HTML/string or caller-provided boolean as
@@ -59,7 +59,7 @@ or activation authority. A successful local evidence result is explicitly
 are only preservation evidence, not a retroactive pretrial anchor.
 
 The private `Invoke-CafeDormantPreservationOwnerPreflight` is deliberately
-unreachable from any current native entry. It requires an actual native held
+unreachable from any current installed native entry. It requires an actual native held
 `BootRuntimeVerifiedHeld` (not an object deserialized from a status receipt),
 expected exact old Controller and .29.2 selected Home, existing protected boot
 record, current non-elevated interactive owner, same held route, independently
@@ -121,3 +121,56 @@ be described as universally interlocked. No active retirement scope or
 existing active lifecycle changes. The current old unknown dormant state
 stays inactive and blocks first enrollment until a separately reviewed
 recovery/retirement path is proven. No rollout readiness claimed.
+
+## Fixed native observer source boundary, review only
+
+The newer review source adds `native/NativeStarterPreservationObserver.cs`
+with exactly `--verify-fixed-bundle` (closed inert resource check) and
+`--verify-starter-preservation` (future attended read-only observation).
+It reuses the existing exact native resource closure/scratch ownership and
+bounded process-tree containment pattern. Its 21 resources fix the actual
+reviewed source bytes and exact old Controller proof; no caller-selected
+script, path, proof, command or transition. The adapter independently verifies
+the pinned installed old Controller image and historical offline proof with
+the existing held trusted verifier, corroborates the exact native
+`--home-status` result, then obtains the actual native committed Boot via
+`Open-CafeCommittedGitHubHomeAtSignIn -InspectOnly -ExistingHandoffOnly`.
+The latter optional strict seam is read-only, opens only an existing exact
+zero-byte single-link native handoff lock, refuses Controller recovery and
+never changes ordinary boot semantics. Read-only selection cannot roll back
+pending state. Existing old Agent must have normally exited to free leases;
+the observer does not stop or restart it. The adapter first checks exact
+local eligibility without network or prompt, then shows one genuine WinForms
+default-No owner inspection confirmation, and repeats full local checks with
+the new exact bound read-only backend request. A refusal, changed state or
+expired result grants nothing. It never calls Stage, Restore, consent writers,
+Starter activation, task writes or maintenance APIs. It reports only the
+fixed redacted `StarterPreservationPreflightOnly` (no mutation authority) or
+bounded refusal/defer categories.
+
+The reviewed candidate backend contract GET `/device/starter/registration-evidence`
+accepts only private owner/current-device authenticated exact HTTPS Serve route,
+a fresh nonce and transition SHA-256. The native sender uses the actual held
+current pair and existing protected bearer grammar (no browser cookies/DOM),
+no redirects, proxy, body, retry or mutation. Distinct **read-only** scope hash
+binds old source/controller, current pair digest and exact full held dormant
+inventory, not a future replacement candidate. Only a closed same nonce/scope
+schema1 positive `Absent` with integer observedAt/TTL15 and bounded monotonic
+freshness is accepted; all native proof/fences and current ciphertext
+identities/digests recheck while held. Backend deployment and independently
+attested native host/build/real owner session remain separate prerequisites.
+The actual current dashboard `Absent` observation is corroboration only, not
+cached transaction authority. The candidate source does not yet grant a real
+Controller replacement; a later exact replacement needs its own new target-
+bound nonce/scope and separate owner consent.
+
+Native source fixture `native/Test-NativeStarterPreservationSource.ps1`
+compiles only disposable exact full/missing-proof fixtures from the genuine
+historical public proof and tests closed bundle, forbidden operation names,
+extra args and missing proof. It never runs the real owner operation.
+The disposable PowerShell fixture separately verifies exact old DPAPI/local
+receipt evidence with current-byte preservation, malformed gate truthiness
+refusal, closed response schema/nonce/scope/expiry rejection and strict
+existing-only handoff behavior. No live backend GET or owner native admission
+was attempted by the fixture. No release, hosted attestation, installed-state
+change or claim of deployment readiness.

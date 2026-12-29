@@ -10,6 +10,20 @@ Add-Type -AssemblyName System.Security
 $module=Import-Module (Join-Path $PSScriptRoot 'CafeStarterPreservationPreflightReview.psm1') -PassThru -DisableNameChecking
 if((& $module {Invoke-CafeDormantPreservationOwnerPreflight $null}) -cne 'NativeBootUnavailableNoAuthority'){throw 'Missing native boot was accepted.'}
 $first=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubStarterFirstEnrollment.psm1') -PassThru -DisableNameChecking
+# Response shape only, no network call or owner credentials.
+& $module {
+    $n='a'*64;$d='b'*64;$now=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+    $r=[ordered]@{schema=1;kind='starter-registration-observation';registration='Absent';nonce=$n;transitionSha256=$d;observedAt=$now;ttlSeconds=15}
+    function TryReply($row,$elapsed){Test-CafeDormantRegistrationReply ([Text.Encoding]::UTF8.GetBytes((ConvertTo-Json $row -Compress))) $n $d $elapsed $now}
+    if(-not (TryReply $r 123)){throw 'Exact bound reply refused'}
+    foreach($name in @('nonce','transitionSha256','registration','ttlSeconds','observedAt')){
+        $wrong=[ordered]@{};foreach($key in $r.Keys){$wrong[$key]=$r[$key]};$wrong[$name]='bad';if(TryReply $wrong 1){throw 'Wrong exact reply accepted'}
+    }
+    $wrong=[ordered]@{};foreach($key in $r.Keys){$wrong[$key]=$r[$key]};$wrong.observedAt=$now-11;if(TryReply $wrong 1){throw 'Stale reply accepted'}
+    if(TryReply $r 4501){throw 'Expired monotonic reply accepted'}
+    $wrong=[ordered]@{};foreach($key in $r.Keys){$wrong[$key]=$r[$key]};$wrong.registration=@('Absent','Unknown');if(TryReply $wrong 1){throw 'Array-valued registration accepted'}
+    $wrong=[ordered]@{};foreach($key in $r.Keys){$wrong[$key]=$r[$key]};$wrong.extra=$true;if(TryReply $wrong 1){throw 'Extra reply field accepted'}
+}
 $runtime=Import-Module (Join-Path $PSScriptRoot '../../launcher/managed/CafeManagedGitHubRuntimeAttestation.psm1') -PassThru -DisableNameChecking
 $z=[IO.Compression.ZipFile]::OpenRead($PublicArchive)
 try{
@@ -44,6 +58,8 @@ try{
     Eq (Observe $record {$true}) 'LocalProtectedEvidenceVerifiedNoAuthority' 'Exact local evidence refused'
     Eq (Snapshot) $before 'Observation changed evidence'
     Eq (Observe $record {$false}) 'NoAuthority' 'Lost route accepted'
+    Eq (Observe $record {$false;$true}) 'NoAuthority' 'Malformed multiple gate outputs accepted'
+    Eq (Observe $record {'true'}) 'NoAuthority' 'String truthiness accepted'
     $wrong=$record.Clone();$wrong.owner='S-1-5-21-1-2-3-1002'
     Eq (Observe $wrong {$true}) 'ProtectedEvidenceRefused' 'Foreign owner accepted'
     $wrong=$record.Clone();$wrong.controller='1'*64
@@ -57,6 +73,23 @@ try{
     $accepted=Join-Path $slot 'starter-accepted.v1';$acceptBytes=[IO.File]::ReadAllBytes($accepted)
     try{[IO.File]::WriteAllBytes($accepted,[byte[]]@(1,2,3));Eq (Observe $record {$true}) 'ProtectedEvidenceRefused' 'Malformed protected receipt accepted'}finally{[IO.File]::WriteAllBytes($accepted,$acceptBytes)}
     Eq (Snapshot) $before 'All observations must preserve original fixture bytes'
+    # Exercise actual existing-only boot seam on owned disposable paths.
+    # Mock only owner/context acquisition; no real task/boot data is present.
+    $signIn=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubHomeSignIn.psm1') -PassThru -DisableNameChecking -Force
+    & $signIn {
+        param($root,$owner,$controller)
+        function Test-CafeHomeHandoffOwner {return $true}
+        function Get-CafeHomeSignInJournalContext {return @{Root=$root;File=(Join-Path $root 'missing-signin.v1')}}
+        $lock=Join-Path $root 'github-home-handoff.lock'
+        if((Open-CafeCommittedGitHubHomeAtSignIn -PairedUserSid $owner -AuthenticatedControllerSha256 $controller -ExistingHandoffOnly) -cne 'NotAuthorized' -or [IO.File]::Exists($lock)){throw 'Existing-only accepted non-inspection'}
+        if((Open-CafeCommittedGitHubHomeAtSignIn -PairedUserSid $owner -AuthenticatedControllerSha256 $controller -InspectOnly -ExistingHandoffOnly) -cne 'RecoveryRequired' -or [IO.File]::Exists($lock)){throw 'Missing lock created'}
+        [IO.File]::WriteAllBytes($lock,[byte[]]::new(0))
+        try{
+            $held=[IO.FileStream]::new($lock,'Open','ReadWrite','None')
+            try{if((Open-CafeCommittedGitHubHomeAtSignIn -PairedUserSid $owner -AuthenticatedControllerSha256 $controller -InspectOnly -ExistingHandoffOnly) -cne 'RecoveryRequired'){throw 'Busy existing lock admitted'}}finally{$held.Dispose()}
+            if((Open-CafeCommittedGitHubHomeAtSignIn -PairedUserSid $owner -AuthenticatedControllerSha256 $controller -InspectOnly -ExistingHandoffOnly) -cne 'NoGitHubEnrollment' -or (Get-Item -LiteralPath $lock).Length -ne 0){throw 'Read-only empty fixture boot changed'}
+        }finally{[IO.File]::Delete($lock)}
+    } $managed $record.owner $record.controller
     $cleanup=$true
     'PASS: exact public artifact and fresh disposable DPAPI canonical local evidence; foreign owner/controller, scoped inventory, busy lock, changed public proof, malformed protected receipt and lost route refused. No authority, no owner data, no Starter execution.'
 }finally{

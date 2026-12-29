@@ -1,0 +1,73 @@
+﻿#Requires -Version 5.1
+# Fixed native read-only resource adapter. Never launch this loose script.
+Set-StrictMode -Version Latest
+$ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue';$WarningPreference='SilentlyContinue'
+if($args.Count){exit 64}
+function Invoke-StarterPreservationObserver {
+    $leases=[Collections.Generic.List[IO.FileStream]]::new();$boot=$null
+    try{
+        $actor=[Security.Principal.WindowsIdentity]::GetCurrent();$process=[Diagnostics.Process]::GetCurrentProcess()
+        try{
+            if(-not [Environment]::UserInteractive -or $env:CAFE_LAUNCHER_TEST_MODE -ceq '1' -or -not $actor.IsAuthenticated -or $actor.IsSystem -or $process.SessionId -eq 0 -or
+               ([Security.Principal.WindowsPrincipal]::new($actor)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){return 'StarterPreservationRefusedNoAuthority'}
+            $owner=$actor.User.Value
+        }finally{$actor.Dispose();$process.Dispose()}
+        $bundle=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../..'))
+        $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+        if(-not $local -or $local -ine $env:LOCALAPPDATA){return 'StarterPreservationRefusedNoAuthority'}
+        $area=Join-Path $local 'CafeLauncher';$entry=Join-Path $area 'Managed\entry\CafeManagedUpdateHost.exe'
+        $controller='93de6e284b72ee3408f48f8bd6f4da2307a0202f936b3f3a22d974108238d894'
+        $source='555e0cb0227683f16892f19279eb5c94f964e2f0'
+        $trust=Import-Module (Join-Path $bundle 'launcher/managed/CafeManagedInstallerAttestation.psm1') -PassThru -DisableNameChecking
+        $proof=Import-Module (Join-Path $bundle 'home-remote/managed/CafeManagedBootstrapProvision.psm1') -PassThru -DisableNameChecking
+        $signIn=Import-Module (Join-Path $bundle 'home-remote/managed/CafeManagedGitHubHomeSignIn.psm1') -PassThru -DisableNameChecking
+        $review=Import-Module (Join-Path $bundle 'home-remote/managed/CafeStarterPreservationPreflightReview.psm1') -PassThru -DisableNameChecking
+        $verifier=Join-Path $area 'GitHubTrust\Home\gh.exe';$trustedRoot=Join-Path $area 'GitHubTrust\Home\trusted-root.jsonl'
+        $controllerProof=Join-Path $bundle 'proof/HomeController266/controller-proof.jsonl'
+        function Hold-Exact([string]$Path,[string]$Name,[int]$Limit,[string]$Hash){
+            $h=& $trust {param($p,$n,$l,$d,$rows) Hold-CafeAttestedInput $p $n $l $d $rows} $Path $Name $Limit $Hash $leases
+            # Existing identity helper asserts single-link regular image/proof.
+            if(-not [CafeBootstrapIdentity]::SingleRegular($h.SafeFileHandle)){throw 'Held verifier input refused.'}
+            return $h
+        }
+        $null=& $proof {param($p) ,(Read-Artifact $p 8MB)} $entry
+        $null=Hold-Exact $verifier 'gh.exe' 128MB '0f91a3524706cd8dd4842ba269d972952683e5380dbf73c86330195e7a6e8cab'
+        $null=Hold-Exact $trustedRoot 'trusted-root.jsonl' 2MB '5c2561eca7f9788cc64936d823f42674c793ffabd41a345ef78dfad111881940'
+        $null=Hold-Exact $controllerProof 'controller-proof.jsonl' 4MB '2722d3046e5923d9e67416b72df392c14c9512dea2ea185e6c140a79ca2813c1'
+        $held=Hold-Exact $entry 'CafeManagedUpdateHost.exe' 8MB $controller
+        if($held.Length -ne 1005568){return 'StarterPreservationRefusedNoAuthority'}
+        $sig=Get-AuthenticodeSignature -LiteralPath $verifier
+        if($sig.Status -ne 'Valid' -or $sig.SignatureType -ne 'Authenticode' -or -not $sig.SignerCertificate){return 'StarterPreservationRefusedNoAuthority'}
+        $policy=[pscustomobject]@{repository='fabjoncela/Cs-script';workflow='.github/workflows/cafe-managed-github-release.yml';sourceRef='refs/tags/cafe-github-home-v2026.12.26.6';sourceSha=$source;signerSha=$source}
+        $valid=& $trust {param($v,$r,$e,$b,$p,$scratch) Invoke-CafeAttestationVerifier $v (Get-CafeAttestationArguments $p $e $r $b) $scratch} $verifier $trustedRoot $entry $controllerProof $policy $bundle
+        if($valid -isnot [bool] -or -not $valid){return 'StarterPreservationRefusedNoAuthority'}
+        # Optional old native status is corroboration, not boot authority. The
+        # exact admitted source is used without a Center binding or mutation.
+        . (Join-Path $bundle 'launcher/control-center/CafeControlCenterHomeStatusConsumerReview.ps1')
+        . (Join-Path $bundle 'launcher/control-center/CafeControlCenterHomeStatusTransportReview.ps1')
+        function Get-CafeCenterExactDigest([IO.FileStream]$h,[int]$max){& $review {param($f,$m) Get-CafeDormantEvidenceHash $f 1 $m} $h $max}
+        $status=Read-CafeCenterFixedHomeStatusProcess $held $controller
+        $old=ConvertFrom-CafeCenterHomeStatusReceipt $status $controller
+        if(-not $old -or $old.Status -cne 'HomeRuntimeVerified' -or $old.Version -cne '2026.12.29.2'){return 'StarterPreservationDeferredNoAuthority'}
+        # Do not create a handoff lock or recovery state. An active old tray
+        # holding the handoff is a refusal, never stopped by this host.
+        $boot=Open-CafeCommittedGitHubHomeAtSignIn -PairedUserSid $owner -AuthenticatedControllerSha256 $controller -InspectOnly -ExistingHandoffOnly
+        if($boot -is [string] -or $boot.Status -cne 'BootRuntimeVerifiedHeld' -or $boot.Slot.Version -cne '2026.12.29.2' -or
+           $boot.Slot.SourceSha -cne '26e4c4a9ee930d570d8fe572b03402167e3b5686' -or $boot.Slot.LauncherSha256 -cne $old.LauncherDigest){return 'StarterPreservationDeferredNoAuthority'}
+        $first=& $review {param($b) Invoke-CafeDormantPreservationOwnerPreflight $b} $boot
+        if($first -cne 'LocalNativeEvidenceVerifiedNoAuthority'){return 'StarterPreservationDeferredNoAuthority'}
+        Add-Type -AssemblyName System.Windows.Forms
+        $answer=[Windows.Forms.MessageBox]::Show('Verify the retained unfinished Home Starter and its current private registration without removing, enabling, changing, or updating any component? This is a read-only inspection, not permission to replace the Controller.','Cafe Starter preservation',[Windows.Forms.MessageBoxButtons]::YesNo,[Windows.Forms.MessageBoxIcon]::Question,[Windows.Forms.MessageBoxDefaultButton]::Button2)
+        if($answer -ne [Windows.Forms.DialogResult]::Yes){return 'StarterPreservationDeferredNoAuthority'}
+        $final=& $review {param($b) Invoke-CafeDormantPreservationOwnerPreflight $b -ReadBackend} $boot
+        if($final -ceq 'StarterPreservationPreflightOnly'){return $final}
+        return 'StarterPreservationDeferredNoAuthority'
+    }catch{return 'StarterPreservationRefusedNoAuthority'}
+    finally{
+        if($boot -and $boot -isnot [string]){$boot.Dispose()};foreach($h in $leases){$h.Dispose()}
+    }
+}
+$result=Invoke-StarterPreservationObserver
+if($result -ceq 'StarterPreservationPreflightOnly'){[Console]::WriteLine($result);exit 0}
+if($result -ceq 'StarterPreservationDeferredNoAuthority'){[Console]::WriteLine($result);exit 71}
+[Console]::WriteLine('StarterPreservationRefusedNoAuthority');exit 72
