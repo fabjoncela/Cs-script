@@ -175,3 +175,37 @@ a current dispatcher run, calls dispatch(), accepts a POST, receives a
 release flag or protected secret, or substitutes its result for publisher
 authority. A passing preflight remains read-only and cannot authorize
 a new owner request or protected review.
+
+Actual protected publication [52540137651](https://github.com/fabjoncela/Cs-script/actions/runs/52540137651)
+succeeded after genuine owner review; original numeric 501645908 is public
+immutable Latest 0.7.18. Independent anonymous reads of all versioned
+and Latest assets and all three original strict attestations matched;
+prior .17 remained immutable. The actual separate disposable acceptance
+[52541060622](https://github.com/fabjoncela/Cs-script/actions/runs/52541060622)
+job 162558697195 verified exact published and retained proof, completed
+the normal .17 -> .18 warmup/update and repaired the missing check key
+in both views. The next fixture mutation failed before testing the
+tampered prior-image behavior because PowerShell Registry provider
+Get-Item supplied a read-only handle (line 258 in the exact original
+source). This is not a Runner refusal and later scenarios are untested.
+The fixture-only correction explicitly opens the exact disposable HKCU
+check key writable in Registry64, compares prior string or absent
+metadata, sets only the two fixed values and reads them back. Native
+scratch test reproduces the actual read-only error, exercises the new
+helper against a unique non-protocol HKCU fixture, proves wrong prior
+and occupied metadata refusal, and verifies cleanup. No ACL change,
+production binary, real Runner registry key, live PC or backend change.
+A separate new owner acceptance must retain the same immutable receipts
+and full test sequence; never rerun the failed job or infer full
+acceptance from earlier partial PASS observations.
+
+The unrelated readiness PR CI run 52541807477 failed because the historic
+real .16 -> .17 updater fixture required .17 to remain Latest after the
+approved immutable .18 publication. Its corrected test verifies historical
+immutable .17 independently, then admits only the currently exact reviewed
+.17 or .18 Latest identity, immutable metadata, canonical executable
+asset ID, size, digest and manifest. It exercises the actual .16 updater
+to this exact destination, with the existing both-view, missing-key and
+foreign-route checks. Latest must still match before and after the run.
+Unknown versions and mismatches fail closed. This is not a substitute
+for the separate .17 -> .18 protected publication acceptance.
