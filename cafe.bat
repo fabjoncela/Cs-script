@@ -8777,11 +8777,12 @@ function Refresh-ProfileFromBackend {
 function Confirm-LocalProfileApply {
     param([Parameter(Mandatory=$true)][string]$ProfileName,[Parameter(Mandatory=$true)][string]$Source,
         [ValidateSet('apply','edit')][string]$Action='apply')
-    if($Action -eq 'apply' -and $Source -cne 'Backend'){
-        Write-Log "$ProfileName action blocked: current primary-backend profile data is required; source was $Source." 'WARN'
+    if($Source -in @('Backend','GitHubMirror')){return $true}
+    if($Action -eq 'apply'){
+        Write-Log "Blocked $ProfileName: fresh backend/mirror required ($Source)." 'WARN'
         return $false
     }
-    if($Source -notin @('LocalPending','LocalFallback','GitHubMirror')){return $true}
+    if($Source -notin @('LocalPending','LocalFallback')){return $false}
     $revision=0
     if($script:BackendSnapshots.ContainsKey($ProfileName)){$revision=[int]$script:BackendSnapshots[$ProfileName].Revision}
     $reason=switch($Source){
@@ -14659,16 +14660,14 @@ function Complete-CafeInitialProfileRefresh {
         Complete-CafeTimingOperation $script:InitialProfileRefreshTimingId Failed
     }finally{Remove-Job $script:StartupProfileJob -Force;Remove-Variable StartupProfileJob -Scope Script;Set-CafeProfileStartupControlsReady;Complete-CafeStartupPart $true}
 }
-$script:ProfileStartupControlsReady=$false
 function Set-CafeProfileStartupControlsReady {
-    $script:ProfileStartupControlsReady=$true
     $selected=[string]$script:SelectedProfile
     $profileStatus=[string]$script:ProfileRefreshStatus[$selected]
     if($script:ProfileSelector -and -not $script:ProfileSelector.IsDisposed){$script:ProfileSelector.Enabled=$true}
     foreach($control in @($script:ProfileDashboardButtons.Values)){if($control -and -not $control.IsDisposed){$control.Enabled=$true}}
     if($script:DashboardActionCardStatus -and -not $script:DashboardActionCardStatus.IsDisposed){
-        $script:DashboardActionCardStatus.Text=if($profileStatus -ceq 'Backend'){'READY'}else{'OFFLINE'}
-        $script:DashboardActionCardStep.Text=if($profileStatus -ceq 'Backend'){'Backend verified; action checks still run.'}else{'Primary-backend profile not verified; actions recheck before applying.'}
+        $script:DashboardActionCardStatus.Text=if($profileStatus -in @('Backend','GitHubMirror')){'READY'}else{'OFFLINE'}
+        $script:DashboardActionCardStep.Text=if($profileStatus -ceq 'Backend'){'Backend verified; actions recheck.'}elseif($profileStatus -ceq 'GitHubMirror'){'Mirror verified; actions recheck live.'}else{'Offline; local profile data blocked.'}
     }
 }
 $script:DashboardFinalizationTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Dashboard finalization' -Group Startup
