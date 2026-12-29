@@ -459,7 +459,7 @@ public static class CafeBar {
     public static bool Set(IntPtr window, bool test, bool clear) {
         PropertyStore store = null;
         PropertyKey appId = new PropertyKey(5), pin = new PropertyKey(9);
-        PropertyValue value = new PropertyValue(), empty = new PropertyValue();
+        PropertyValue value = new PropertyValue(), currentPin = new PropertyValue(), empty = new PropertyValue();
         bool pinInstalled = false, idInstalled = false;
         try {
             uint pid;
@@ -470,7 +470,8 @@ public static class CafeBar {
             string identity = test ? "Cafe.FC.Test" : "Cafe.FC";
             if (clear) {
                 if (store.GetValue(ref appId, out value) != 0 || value.Type != 31 ||
-                    Marshal.PtrToStringUni(value.Pointer) != identity) return false;
+                    Marshal.PtrToStringUni(value.Pointer) != identity ||
+                    store.GetValue(ref pin, out currentPin) != 0 || currentPin.Type != 11 || currentPin.Boolean != -1) return false;
                 return store.SetValue(ref appId, ref empty) == 0 && store.SetValue(ref pin, ref empty) == 0;
             }
             if (!IsEmpty(store, appId) || !IsEmpty(store, pin)) return false;
@@ -486,6 +487,7 @@ public static class CafeBar {
             if (pinInstalled && !idInstalled && store != null)
                 try { store.SetValue(ref pin, ref empty); } catch {}
             try { PropVariantClear(ref value); } catch {}
+            try { PropVariantClear(ref currentPin); } catch {}
             if (store != null) try { Marshal.ReleaseComObject(store); } catch {}
         }
     }
@@ -12967,8 +12969,23 @@ $form.BackColor=$script:DashboardPalette.Background
 $form.ForeColor=$script:DashboardPalette.Text
 $form.Font=New-Object System.Drawing.Font('Segoe UI',10)
 $form.AutoScaleMode=[System.Windows.Forms.AutoScaleMode]::Font
-$form.Add_HandleCreated({param($o)try{[void][CafeBar]::Set($o.Handle,$script:CafeLauncherTestMode,$false)}catch{}})
-$form.Add_HandleDestroyed({param($o)try{if($o.IsHandleCreated){[void][CafeBar]::Set($o.Handle,$script:CafeLauncherTestMode,$true)}}catch{}})
+$cafeBarWitness=@{Handle=[IntPtr]::Zero;Test=[bool]$script:CafeLauncherTestMode}
+$form.Add_HandleCreated({
+    param($o)
+    try{
+        $h=$o.Handle
+        if($cafeBarWitness.Handle -eq $h){return}
+        $cafeBarWitness.Handle=[IntPtr]::Zero
+        if([CafeBar]::Set($h,$cafeBarWitness.Test,$false)){$cafeBarWitness.Handle=$h}
+    }catch{}
+}.GetNewClosure())
+$form.Add_HandleDestroyed({
+    param($o)
+    try{
+        $h=$cafeBarWitness.Handle;$cafeBarWitness.Handle=[IntPtr]::Zero
+        if($h -ne [IntPtr]::Zero -and $o.IsHandleCreated -and $o.Handle -eq $h){[void][CafeBar]::Set($h,$cafeBarWitness.Test,$true)}
+    }catch{}
+}.GetNewClosure())
 
 $script:SelectedProfile='FabMode'
 $script:SelectedProfileTitle=$null

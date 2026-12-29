@@ -66,6 +66,8 @@ if($bootstrap.Count -ne 1 -or $bootstrap[0].Extent.Text -notmatch 'class CafeBar
 & ([scriptblock]::Create($bootstrap[0].Extent.Text))
 $hooks=@($ast.EndBlock.Statements | Where-Object {$_.Extent.Text -match '^\$form\.Add_Handle(?:Created|Destroyed)\(' -and $_.Extent.Text -match '\[CafeBar\]::Set'})
 if($hooks.Count -ne 2){throw 'Exact main-form handle hooks missing'}
+$witness=@($ast.EndBlock.Statements | Where-Object {$_.Extent.Text -match '^\$cafeBarWitness=@\{'})
+if($witness.Count -ne 1){throw 'Exact main-form ownership witness missing'}
 if($hooks.Extent.Text -match 'Start-Process|Registry|ShowDialog|WriteAllBytes|SetCurrentProcessExplicitAppUserModelID'){throw 'Unexpected shell identity side effect'}
 $script:CafeLauncherTestMode=$true
 Add-Type -TypeDefinition @"
@@ -89,6 +91,15 @@ public static class CafeTaskbarFixtureRead {
    try {if(s.Get(ref k,out v)!=0)return "Unavailable"; if(v.t==0)return "Empty";if(v.t==31)return Marshal.PtrToStringUni(v.p);if(v.t==11)return v.b!=0?"True":"False";return "Unexpected";}
    finally{PropVariantClear(ref v);Marshal.ReleaseComObject(s);}
  }
+ public static void SetPair(IntPtr h,string id,int pin) {
+  Guid g=typeof(Store).GUID; Store s;if(SHGetPropertyStoreForWindow(h,ref g,out s)!=0)throw new Exception("Store unavailable");
+  Key a=new Key(5),b=new Key(9);Value empty=new Value(),identity=new Value();
+  try {
+   if(s.Set(ref a,ref empty)!=0||s.Set(ref b,ref empty)!=0)throw new Exception("Fixture clear refused");
+   if(pin>=0){Value prevent=new Value{t=11,b=(short)(pin==0?0:-1)};if(s.Set(ref b,ref prevent)!=0)throw new Exception("Fixture pin refused");}
+   if(id!=""){identity.t=31;identity.p=Marshal.StringToCoTaskMemUni(id);if(s.Set(ref a,ref identity)!=0)throw new Exception("Fixture ID refused");}
+  }finally{PropVariantClear(ref identity);Marshal.ReleaseComObject(s);}
+ }
  public static void SetOther(IntPtr h,bool clear) {
   Guid g=typeof(Store).GUID; Store s;if(SHGetPropertyStoreForWindow(h,ref g,out s)!=0)throw new Exception("Store unavailable");
   Key k=new Key(5);Value v=new Value();
@@ -108,6 +119,7 @@ foreach($trial in 1..3){
             $f.Text='Cafe taskbar disposable check';$f.ClientSize=[Drawing.Size]::new(300,160);$f.Opacity=0
             . $assign
             if($changed){
+                . ([scriptblock]::Create($witness[0].Extent.Text))
                 foreach($hook in $hooks){. ([scriptblock]::Create($hook.Extent.Text))}
                 $f.Add_HandleDestroyed({param($o) if($o.IsHandleCreated){$paint.Cleanup=([CafeTaskbarFixtureRead]::Read($o.Handle,5) -ceq 'Empty' -and [CafeTaskbarFixtureRead]::Read($o.Handle,9) -ceq 'Empty')}})
             }
@@ -150,8 +162,35 @@ try{
     if([CafeIconReviewNative]::GetWindow($oh,4) -eq [IntPtr]::Zero -or [CafeBar]::Set($oh,$false,$false) -or [CafeTaskbarFixtureRead]::Read($oh,5) -cne 'Empty'){throw 'Owned window accepted'}
     if(-not [CafeBar]::Set($h,$false,$true) -or [CafeTaskbarFixtureRead]::Read($h,5) -cne 'Empty'){throw 'Normal production ID cleanup failed'}
 }finally{$owned.Dispose();$normal.Dispose()}
+# Invoke the actual form hooks again with pre-existing same identity and
+# with changed post-set properties. Neither case may clear foreign state.
+foreach($case in @('PreexistingSame','ChangedPin','ChangedId')){
+    $form=[Windows.Forms.Form]::new();$observed=@{Preserved=$false}
+    try{
+        if($case -ceq 'PreexistingSame'){$form.Add_HandleCreated({param($o)[CafeTaskbarFixtureRead]::SetPair($o.Handle,'Cafe.FC.Test',1)})}
+        . ([scriptblock]::Create($witness[0].Extent.Text))
+        foreach($hook in $hooks){. ([scriptblock]::Create($hook.Extent.Text))}
+        $form.Add_HandleDestroyed({param($o)
+            if($o.IsHandleCreated){
+                $expectedId=if($case -ceq 'ChangedId'){'Cafe.Fixture.Other'}else{'Cafe.FC.Test'}
+                $expectedPin=if($case -ceq 'ChangedPin'){'False'}else{'True'}
+                $observed.Preserved=([CafeTaskbarFixtureRead]::Read($o.Handle,5) -ceq $expectedId -and [CafeTaskbarFixtureRead]::Read($o.Handle,9) -ceq $expectedPin)
+                [CafeTaskbarFixtureRead]::SetPair($o.Handle,'',-1)
+            }
+        })
+        $h=$form.Handle
+        if($case -ceq 'PreexistingSame'){
+            if($cafeBarWitness.Handle -ne [IntPtr]::Zero){throw 'Pre-existing exact identity claimed'}
+        }else{
+            if($cafeBarWitness.Handle -ne $h){throw 'Authentic successful HWND witness missing'}
+            if($case -ceq 'ChangedPin'){[CafeTaskbarFixtureRead]::SetPair($h,'Cafe.FC.Test',0)}
+            else{[CafeTaskbarFixtureRead]::SetPair($h,'Cafe.Fixture.Other',1)}
+        }
+    }finally{$form.Dispose()}
+    if(-not $observed.Preserved -or $cafeBarWitness.Handle -ne [IntPtr]::Zero){throw ('Foreign property cleanup refusal failed: '+$case)}
+}
 if([CafeTaskbarFixtureRead]::ProcessId() -cne $beforeProcess){throw 'Process-wide AppID changed'}
-'PASS: actual main-window hooks, window-only AppID, PreventPinning, existing FC icons, empty relaunch, ownerless taskbar style, cleanup and failure fallback; process-wide identity unchanged.'
+'PASS: actual main-window hooks, window-only AppID, PreventPinning, existing FC icons, empty relaunch, ownerless taskbar style, successful HWND ownership, foreign-property cleanup refusal, failure fallback; process-wide identity unchanged.'
 'Disposable first paint baseline ms: '+(($baseline | ForEach-Object {[math]::Round($_,2)}) -join ',')
 'Disposable first paint candidate ms: '+(($candidate | ForEach-Object {[math]::Round($_,2)}) -join ',')
 'Disposable candidate handle+identity ms: '+(($identity | ForEach-Object {[math]::Round($_,2)}) -join ',')

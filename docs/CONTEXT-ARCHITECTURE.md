@@ -506,8 +506,8 @@ The native CafeBar helper is in the existing startup C# compilation
 ([canonical bootstrap](../launcher/portable-source/01-bootstrap.part)); it
 checks that the target HWND belongs to the current process and lacks existing
 identity and pinning properties, then applies PreventPinning and the stable
-window ID. On failure it restores its partial pinning property; on handle
-destruction it clears only its own exact identity and pinning property. The
+window ID. On failure it restores its partial pinning property; a per-form successful HWND witness gates handle
+destruction, and it clears only when both its exact identity and pinning property remain unchanged. The
 [canonical form](../launcher/portable-source/10-actions.part) attaches the two
 handle events without forcing an early HWND, and keeps the existing FC icon.
 There is no additional Add-Type compilation, process, file/registry write,
