@@ -13,8 +13,8 @@ CafeLauncher provides a Windows setup launcher for CS2 internet cafes, an offici
 <!-- BEGIN GENERATED COMPONENT VERSIONS -->
 | Component | Latest version | Distribution status |
 | --- | --- | --- |
-| Managed Cafe runtime (regular PCs) | [2026.12.28.4](https://github.com/fabjoncela/Cs-script/releases/tag/cafe-github-core-v2026.12.28.4) | Published immutable release |
-| Core first-time setup | [2026.12.28.4](https://github.com/fabjoncela/Cs-script/releases/tag/cafe-github-core-setup-v2026.12.28.4) | Published immutable release |
+| Managed Cafe runtime (regular PCs) | [2026.12.29.1](https://github.com/fabjoncela/Cs-script/releases/tag/cafe-github-core-v2026.12.29.1) | Published immutable release |
+| Core first-time setup | [2026.12.29.1](https://github.com/fabjoncela/Cs-script/releases/tag/cafe-github-core-setup-v2026.12.29.1) | Published immutable release |
 | Managed Home runtime / Home Agent | [2026.12.28.5](https://github.com/fabjoncela/Cs-script/releases/tag/cafe-github-home-v2026.12.28.5) | Published immutable release |
 | Managed Home controller | [2026.12.27.4](https://github.com/fabjoncela/Cs-script/actions/runs/52159865318) | Verified build-only |
 | Home Starter | [2026.12.24.1](https://github.com/fabjoncela/Cs-script/actions/runs/51655118764) | Verified build-only |
@@ -23,6 +23,8 @@ CafeLauncher provides a Windows setup launcher for CS2 internet cafes, an offici
 
 Published rows report GitHub's release and asset metadata, not a fresh installation check. Build-only rows link successful tagged workflows that verified their artifact proof; they do not mean the component was published, installed, or activated. Versions are independent per component.
 <!-- END GENERATED COMPONENT VERSIONS -->
+
+Open the [Release status dashboard in GitHub Actions](https://github.com/fabjoncela/Cs-script/actions/workflows/sync-component-versions.yml), then the latest run's **Summary**. For an immediate refresh, choose **Run workflow** on main, check **Generate only the read-only release status Summary**, and open that new run's Summary. This does not release or install anything. Waiting approval links appear only when independently confirmed. For a fresh local read-only release status table, run `.\dev.ps1 dashboard -Online` locally (or add `-Json` for AI/tools). This adds recent exact candidate and protected review links without implying installation. See [developer commands](./context.md#developer-command-reference).
 
 ## Download and start
 

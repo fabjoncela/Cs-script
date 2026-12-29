@@ -200,8 +200,16 @@ $uiFunction=[regex]::Match($source,'(?s)function Show-CafeStartupApiTimings \{(.
 if(-not $uiFunction.Success -or $uiFunction.Groups[1].Value -match 'Invoke-WebRequest|Invoke-RestMethod|WebRequest\.Create'){
     throw 'Opening or refreshing the timing dialog must not make a network request.'
 }
+$deviceFactory=$ast.Find({param($node)$node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq 'New-CafeGitHubDeviceFlowWorker'},$true)
+$expander=$ast.Find({param($node)$node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq 'Expand-CafeFeatureSource'},$true)
+if(-not $deviceFactory -or -not $expander){throw 'Device-flow packed source factory missing.'}
+. ([scriptblock]::Create($expander.Extent.Text))
+$devicePacked=[regex]::Matches($deviceFactory.Extent.Text,"Expand-CafeFeatureSource '([A-Za-z0-9+/=]+)'")
+if($devicePacked.Count -ne 1){throw 'Device-flow packed literal count changed.'}
+$deviceSource=Expand-CafeFeatureSource $devicePacked[0].Groups[1].Value
+if($deviceSource -cne [IO.File]::ReadAllText((Join-Path $repoRoot 'shared-features/GitHubDeviceFlowWorker.cs'))){throw 'Device-flow embedded source mismatch.'}
 if($source -notmatch 'New-Tile "Startup & API Timings" 19 \{ Show-CafeStartupApiTimings \}' -or
-   $source -notmatch 'GitHub device sign-in request' -or
+   $deviceSource -notmatch 'GitHub device sign-in request' -or
    $source -notmatch 'GitHub graphics history' -or
    $source -notmatch "Name 'PC diagnostics inventory' -Group Later" -or
    $source -notmatch "Name 'Automatic launcher update check dispatch' -Group Startup" -or

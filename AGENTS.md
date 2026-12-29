@@ -36,6 +36,7 @@ Quick checks from the repository root (Windows PowerShell 5.1):
 .\dev.ps1 test -Component Launcher
 .\dev.ps1 build -Component Runner
 .\dev.ps1 release
+.\dev.ps1 dashboard -Online -Json  # read-only exact recent candidate/review/published metadata
 ```
 
 Use the targeted existing test script for the changed component; build into
