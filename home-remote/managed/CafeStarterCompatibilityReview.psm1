@@ -44,7 +44,7 @@ function Read-CafeStarterCompatibilityDescriptor([string]$Json){
 
 function Get-CafeStableStarterCompatibilityProposal {
     param([string]$StarterDescriptor,[string]$CandidateControllerDescriptor,
-          [string]$RollbackControllerDescriptor,[object[]]$PriorAuthorizedCapabilities)
+          [string]$RollbackControllerDescriptor,[object]$PriorAuthorizedCapabilities)
     # This negotiation intentionally includes the retained rollback reader and
     # refuses state V1 postcommit. Legacy restore is a different transaction.
     try{
