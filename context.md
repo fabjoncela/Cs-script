@@ -27,6 +27,8 @@ Start with [architecture and maintenance](docs/CAFE-MAINTENANCE.md) for ownershi
 
 **Dependency-aware reading:** The smaller docs and portable parts are navigation, not isolation. Start with the change's topic, then follow relevant callers, adjacent implementations, schemas, packaging/verification and tests. Read only the related paths, but do not edit one file blindly. Preserve combined generation, shared source and cross-mode parity; run the applicable full-artifact/embedded-source checks and targeted fixtures.
 
+**Architecture changes require context updates:** In the same implementation change update the owning linked context topic to describe actual component relationships and distinguish source/fixture/build from live status. For shared contracts update affected context in both Cs-script and cafelauncher-backend as coordinated reviews; update this map when dependencies change.
+
 **Keep the dependency map current:** Whenever related source/callers, contracts, packaging, generated output, test entrypoints or linked paths change, update the affected row below and its owning topic in the same commit. Verify affected file links and heading anchors against the actual checkout; do not leave stale references or assume a smaller part has no dependencies.
 
 | If changing... | Start here |
