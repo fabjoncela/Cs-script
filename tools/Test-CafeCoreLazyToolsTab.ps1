@@ -1,15 +1,15 @@
 #Requires -Version 5.1
-# Exact generated managed UI source, hidden native WinForms fixture only.
-param([Parameter(Mandatory)][string]$ManagedPayloadPath,[ValidateSet('Core','Home')][string]$Family='Core')
+# Exact canonical or generated managed UI source, hidden native WinForms fixture only.
+param([Parameter(Mandatory)][string]$ManagedPayloadPath,[ValidateSet('Core','Home','Portable')][string]$Family='Core')
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Windows.Forms,System.Drawing
 $raw=[IO.File]::ReadAllText($ManagedPayloadPath)
 $marker='# POWERSHELL_GUI'+[char]13+[char]10;$at=$raw.IndexOf($marker,[StringComparison]::Ordinal)
 $familyMark=$Family.ToUpperInvariant()
-$otherMark=if($Family -ceq 'Core'){'HOME'}else{'CORE'}
+$otherMarks=@('CORE','HOME','PORTABLE')|Where-Object {$_ -cne $familyMark}
 if($at -lt 0 -or -not $raw.Contains(('# CAFE_ATTESTED_'+$familyMark+'_LAZY_TOOLS_V1')) -or
-   $raw.Contains(('# CAFE_ATTESTED_'+$otherMark+'_LAZY_TOOLS_V1'))){throw 'Not an exact generated managed family payload.'}
+   @($otherMarks|Where-Object {$raw.Contains(('# CAFE_ATTESTED_'+$_+'_LAZY_TOOLS_V1'))}).Count){throw 'Not an exact canonical/generated family payload.'}
 $tokens=$null;$errs=$null;$ast=[Management.Automation.Language.Parser]::ParseInput($raw.Substring($at+$marker.Length),[ref]$tokens,[ref]$errs)
 if($errs.Count){throw 'Generated Core Tools source parse failed.'}
 $defs=@('New-CafeLabel','Style-CafeButton','New-Tile','Initialize-CafeCoreToolsTab')
@@ -83,12 +83,15 @@ try{
     # A late second failure after the seven app buttons were completed must also clean every owned button.
     $script:FixtureFailAt=$script:FixtureButtonCount+12;$tabs.SelectedTab=$utilities
     if($tabs.SelectedTab -ne $dashboard -or $utilities.Controls.Count -or $script:ManualDpiInput -or -not $script:FailedButton.IsDisposed -or $script:CafeCoreToolsCleanupFailed -or $script:CafeCoreToolsBuilding -or $script:CafeCoreToolsReady -or @($script:FixtureTiming.Values|Where-Object {$_ -ceq 'Pending'}).Count){throw 'Late partial initialization did not cleanly cancel.'}
-    $script:FixtureFailAt=0;$tabs.SelectedTab=$utilities
+    $script:FixtureFailAt=0
+    $firstUseWatch=[Diagnostics.Stopwatch]::StartNew();$tabs.SelectedTab=$utilities;$firstUseWatch.Stop()
+    ('Hidden native '+$Family+' exact successful first Tools selection after fault-retries: '+$firstUseWatch.ElapsedMilliseconds+' ms (not end-to-end startup).')
     if($tabs.SelectedTab -ne $utilities -or -not $script:CafeCoreToolsReady -or $utilities.Controls.Count -ne 1 -or $global:CafeLazyToolsFixtureCalls.Count){throw 'First selecting did not synchronously build exact controls or invoked an action.'}
     $flow=$script:toolsFlow;$labels=@($flow.Controls|Where-Object {$_ -is [Windows.Forms.Button]}|ForEach-Object Text)
     $expected=@('LAUNCH ALL','Steam','Workshop Cleanup','FACEIT Anti-Cheat','FACEIT Matchmaking','Spotify','Logitech G HUB','Mouse Pointer Options','NVIDIA Control Panel','Detect PC','Check for Updates','Exit','Startup & API Timings')
     if(($labels -join '|') -cne ($expected -join '|') -or $flow.Controls.Count -ne 14 -or $flow.Controls[13] -isnot [Windows.Forms.Panel] -or $script:ManualDpiInput.Parent -ne $flow.Controls[13] -or $script:ManualDpiChangeButton.Parent -ne $flow.Controls[13]){throw 'Tools order or manual DPI panel changed.'}
-    $tabs.SelectedTab=$dashboard;$tabs.SelectedTab=$utilities
+    $repeatUseWatch=[Diagnostics.Stopwatch]::StartNew();$tabs.SelectedTab=$dashboard;$tabs.SelectedTab=$utilities;$repeatUseWatch.Stop()
+    ('Hidden native '+$Family+' repeated Tools selection: '+$repeatUseWatch.ElapsedMilliseconds+' ms (not end-to-end startup).')
     if(-not [object]::ReferenceEquals($script:toolsFlow,$flow) -or $flow.Controls.Count -ne 14 -or $utilities.Controls.Count -ne 1 -or $script:FixtureTiming.Count -ne 6){throw 'Tools repeated selection duplicated/reinitialized controls.'}
     # Native protected OnClick triggers the exact handlers without showing a
     # window. Mock callbacks verify script scope/closure and manual update form.

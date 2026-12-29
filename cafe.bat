@@ -13971,26 +13971,17 @@ if([Windows.Forms.SystemInformation]::HighContrast){
     }
 }
 
-$toolsGrid=New-Object System.Windows.Forms.TableLayoutPanel
-$toolsGrid.Dock='Fill'
-$toolsGrid.RowCount=2
-$toolsGrid.ColumnCount=1
-$toolsGrid.Padding=New-Object System.Windows.Forms.Padding(16)
-[void]$toolsGrid.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Absolute',54)))
-[void]$toolsGrid.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Percent',100)))
-$toolsGrid.Controls.Add((New-CafeLabel -Text 'TOOLS & APPLICATIONS   |   Separate from profiles' -FontSize 13 -Strong),0,0)
-$utilities.Controls.Add($toolsGrid)
-$toolsFlow=New-Object System.Windows.Forms.FlowLayoutPanel
-$toolsFlow.Dock='Fill'
-$toolsFlow.AutoScroll=$true
-$toolsFlow.WrapContents=$true
-$toolsGrid.Controls.Add($toolsFlow,0,1)
+# CAFE_ATTESTED_PORTABLE_TOOLS_STATE_V1
+$script:CafeCoreToolsReady=$false;$script:CafeCoreToolsBuilding=$false;$script:CafeCoreToolsCleanupFailed=$false
+$script:CafeCoreToolsOwned=$null;$script:toolsFlow=$null;$script:ManualDpiInput=$null;$script:ManualDpiChangeButton=$null
+# END_CAFE_ATTESTED_PORTABLE_TOOLS_STATE_V1
 Complete-CafeTimingOperation -Id $script:DashboardLayoutTimingId -Outcome 'Success'
 
 $script:DashboardHelpersTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Dashboard helper setup' -Group Startup
 function New-Tile {
 	param([string]$Text,[int]$Index,[scriptblock]$Action,[switch]$Primary,[string]$EditProfile='')
 	$button=New-Object System.Windows.Forms.Button
+	if($script:CafeCoreToolsBuilding -and -not $EditProfile){$script:CafeCoreToolsOwned.Add($button)}
     if($EditProfile){throw 'Profile tiles use the selected-profile controls.'}
     $button.Text=$Text
     Style-CafeButton -Button $button -Primary:$Primary
@@ -14232,7 +14223,44 @@ function Show-CafeStartupApiTimings {
 }
 Complete-CafeTimingOperation -Id $script:DashboardHelpersTimingId -Outcome 'Success'
 
-$script:DashboardActionTilesTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Dashboard action tiles' -Group Startup
+# CAFE_ATTESTED_PORTABLE_LAZY_TOOLS_V1
+function Initialize-CafeCoreToolsTab {
+    if($script:CafeCoreToolsReady){return (-not $utilities.IsDisposed -and $utilities.Controls.Count -eq 1)}
+    if($script:CafeCoreToolsBuilding -or $script:CafeCoreToolsCleanupFailed -or $utilities.IsDisposed -or $utilities.Controls.Count){return $false}
+    $ErrorActionPreference='Stop'
+    $script:CafeCoreToolsBuilding=$true
+    $script:CafeCoreToolsOwned=[Collections.Generic.List[System.Windows.Forms.Control]]::new()
+    $script:DashboardActionTilesTimingId=0;$script:DashboardToolsTilesTimingId=0;$script:DashboardDpiControlsTimingId=0
+    try{
+function New-CafeCoreToolsLabel {
+    param([string]$Text,[int]$FontSize=10,[switch]$Strong)
+    $label=New-Object System.Windows.Forms.Label
+    $script:CafeCoreToolsOwned.Add($label)
+    $label.Text=$Text
+    $label.Dock='Fill'
+    $label.ForeColor=if($Strong){$WHITE}else{$MUTED}
+    $label.Font=New-Object System.Drawing.Font('Segoe UI',$FontSize,$(if($Strong){[System.Drawing.FontStyle]::Bold}else{[System.Drawing.FontStyle]::Regular}))
+    $label.TextAlign='MiddleLeft'
+    $label.AutoEllipsis=$true
+    return $label
+}
+$toolsGrid=New-Object System.Windows.Forms.TableLayoutPanel
+$script:CafeCoreToolsOwned.Add($toolsGrid)
+$toolsGrid.Dock='Fill'
+$toolsGrid.RowCount=2
+$toolsGrid.ColumnCount=1
+$toolsGrid.Padding=New-Object System.Windows.Forms.Padding(16)
+[void]$toolsGrid.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Absolute',54)))
+[void]$toolsGrid.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Percent',100)))
+$toolsGrid.Controls.Add((New-CafeCoreToolsLabel -Text 'TOOLS & APPLICATIONS   |   Separate from profiles' -FontSize 13 -Strong),0,0)
+$toolsFlow=New-Object System.Windows.Forms.FlowLayoutPanel
+$script:CafeCoreToolsOwned.Add($toolsFlow)
+$toolsFlow.Dock='Fill'
+$toolsFlow.AutoScroll=$true
+$toolsFlow.WrapContents=$true
+$toolsGrid.Controls.Add($toolsFlow,0,1)
+        $script:toolsFlow=$toolsFlow
+$script:DashboardActionTilesTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Dashboard action tiles' -Group Later
 New-Tile "LAUNCH ALL" 0 { Launch-ProfileApps } -Primary
 New-Tile "Steam" 1 { Start-DetectedSteam }
 New-Tile "Workshop Cleanup" 18 { Show-CafeWorkshopCleanupDialog }
@@ -14243,6 +14271,104 @@ New-Tile "FACEIT Matchmaking" 3 { Start-FaceitWebsiteForSelectedProfile }
 New-Tile "Spotify" 4 { Open-Spotify }
 New-Tile "Logitech G HUB" 5 { Open-GHub }
 Complete-CafeTimingOperation -Id $script:DashboardActionTilesTimingId -Outcome 'Success'
+$script:DashboardActionTilesTimingId=0
+$script:DashboardToolsTilesTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Tools & Apps tiles' -Group Later
+New-Tile "Mouse Pointer Options" 11 { Open-MousePointerOptions }
+New-Tile "NVIDIA Control Panel" 12 { Open-NvidiaControlPanel }
+New-Tile "Detect PC" 15 { Show-PCDiagnostics }
+New-Tile "Check for Updates" 16 { Check-CafeLauncherUpdates -Manual -Window $form }
+New-Tile "Exit" 17 { $form.Close() }
+New-Tile "Startup & API Timings" 19 { Show-CafeStartupApiTimings }
+Complete-CafeTimingOperation -Id $script:DashboardToolsTilesTimingId -Outcome 'Success'
+$script:DashboardToolsTilesTimingId=0
+$script:DashboardDpiControlsTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Manual DPI controls' -Group Later
+$manualDpiPanel=New-Object System.Windows.Forms.Panel
+$script:CafeCoreToolsOwned.Add($manualDpiPanel)
+$manualDpiPanel.Size=New-Object System.Drawing.Size(198,58)
+$manualDpiPanel.Margin=New-Object System.Windows.Forms.Padding(3)
+$manualDpiPanel.BackColor=$PANEL
+
+$manualDpiLabel=New-Object System.Windows.Forms.Label
+$script:CafeCoreToolsOwned.Add($manualDpiLabel)
+$manualDpiLabel.Text='DPI (100 - 25600)'
+$manualDpiLabel.Location=New-Object System.Drawing.Point(10,3)
+$manualDpiLabel.Size=New-Object System.Drawing.Size(178,16)
+$manualDpiLabel.Font=New-Object System.Drawing.Font('Segoe UI',8)
+$manualDpiLabel.ForeColor=$WHITE
+$manualDpiPanel.Controls.Add($manualDpiLabel)
+
+$script:ManualDpiInput=New-Object System.Windows.Forms.TextBox
+$script:CafeCoreToolsOwned.Add($script:ManualDpiInput)
+$script:ManualDpiInput.Text=''
+$script:ManualDpiInput.Location=New-Object System.Drawing.Point(10,26)
+$script:ManualDpiInput.Size=New-Object System.Drawing.Size(54,24)
+$script:ManualDpiInput.MaxLength=5
+$script:ManualDpiInput.Font=New-Object System.Drawing.Font('Segoe UI',9)
+$script:ManualDpiInput.ForeColor=$WHITE
+$script:ManualDpiInput.BackColor=$BG
+$manualDpiPanel.Controls.Add($script:ManualDpiInput)
+
+$script:ManualDpiChangeButton=New-Object System.Windows.Forms.Button
+$script:CafeCoreToolsOwned.Add($script:ManualDpiChangeButton)
+$script:ManualDpiChangeButton.Text='Change DPI'
+$script:ManualDpiChangeButton.Location=New-Object System.Drawing.Point(72,22)
+$script:ManualDpiChangeButton.Size=New-Object System.Drawing.Size(116,30)
+$script:ManualDpiChangeButton.Font=New-Object System.Drawing.Font('Segoe UI',8,[System.Drawing.FontStyle]::Bold)
+$script:ManualDpiChangeButton.FlatStyle='Flat'
+$script:ManualDpiChangeButton.FlatAppearance.BorderSize=0
+$script:ManualDpiChangeButton.BackColor=$BLUE
+$script:ManualDpiChangeButton.ForeColor=$WHITE
+$script:ManualDpiChangeButton.Cursor=[System.Windows.Forms.Cursors]::Hand
+$script:ManualDpiChangeButton.Add_Click({
+    try {
+        $dpi=ConvertTo-ManualLogitechDPI -Text $script:ManualDpiInput.Text
+        Write-Log ('Clicked: Change DPI ('+$dpi+')')
+        Invoke-LogitechDpiButton -DPI $dpi
+    } catch {
+        Write-Log ('Invalid custom Logitech DPI: '+$_.Exception.Message) 'ERROR'
+        [void][System.Windows.Forms.MessageBox]::Show($_.Exception.Message,'Change DPI','OK','Warning')
+        $script:ManualDpiInput.Focus()
+        $script:ManualDpiInput.SelectAll()
+    }
+})
+$manualDpiPanel.Controls.Add($script:ManualDpiChangeButton)
+$script:ManualDpiInput.Add_KeyDown({
+    param($sender,$eventArgs)
+    if($eventArgs.KeyCode -eq [System.Windows.Forms.Keys]::Enter){
+        $eventArgs.SuppressKeyPress=$true
+        $script:ManualDpiChangeButton.PerformClick()
+    }
+})
+$toolsFlow.Controls.Add($manualDpiPanel)
+Complete-CafeTimingOperation -Id $script:DashboardDpiControlsTimingId -Outcome 'Success'
+$script:DashboardDpiControlsTimingId=0
+        if($toolsFlow.Controls.Count -ne 14 -or $toolsGrid.Controls.Count -ne 2 -or $utilities.Controls.Count -ne 0){throw 'Unexpected Tools controls.'}
+        $utilities.Controls.Add($toolsGrid)
+        $script:CafeCoreToolsReady=$true
+        return $true
+    }catch{
+        foreach($id in @($script:DashboardActionTilesTimingId,$script:DashboardToolsTilesTimingId,$script:DashboardDpiControlsTimingId)){
+            if($id){try{Complete-CafeTimingOperation -Id $id -Outcome 'Failed'}catch{}}
+        }
+        # Only the controls created by this attempt; never clear unrelated UI.
+        for($i=$script:CafeCoreToolsOwned.Count-1;$i -ge 0;$i--){
+            try{if(-not $script:CafeCoreToolsOwned[$i].IsDisposed){$script:CafeCoreToolsOwned[$i].Dispose()}}catch{$script:CafeCoreToolsCleanupFailed=$true}
+        }
+        if(@($script:CafeCoreToolsOwned|Where-Object {-not $_.IsDisposed}).Count -or $utilities.Controls.Count){$script:CafeCoreToolsCleanupFailed=$true}
+        $script:toolsFlow=$null;$script:ManualDpiInput=$null;$script:ManualDpiChangeButton=$null
+        try{Write-Log 'Tools & Apps could not be initialized. Select the tab again to retry, or restart Cafe.' 'WARN'}catch{}
+        return $false
+    }finally{
+        $script:CafeCoreToolsOwned=$null;$script:CafeCoreToolsBuilding=$false
+    }
+}
+$tabs.Add_Selecting({param($sender,$eventArgs)
+    if($eventArgs.TabPage -eq $utilities){
+        $eventArgs.Cancel=$true
+        if(Initialize-CafeCoreToolsTab){$eventArgs.Cancel=$false}
+    }
+})
+# END_CAFE_ATTESTED_PORTABLE_LAZY_TOOLS_V1
 
 $script:DashboardProfileCardsTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Profile card creation' -Group Startup
 $script:ProfileDashboardButtons=[ordered]@{}
@@ -14295,70 +14421,7 @@ New-CafeProfileDashboardButton $script:ProfileQuickRow 1 'rdyrepeek' Repeek
 New-CafeProfileDashboardButton $script:ProfileQuickRow 2 'Capture CS2 settings' Capture
 Complete-CafeTimingOperation -Id $script:DashboardProfileCardsTimingId -Outcome 'Success'
 
-$script:DashboardToolsTilesTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Tools & Apps tiles' -Group Startup
-New-Tile "Mouse Pointer Options" 11 { Open-MousePointerOptions }
-New-Tile "NVIDIA Control Panel" 12 { Open-NvidiaControlPanel }
-New-Tile "Detect PC" 15 { Show-PCDiagnostics }
-New-Tile "Check for Updates" 16 { Check-CafeLauncherUpdates -Manual -Window $form }
-New-Tile "Exit" 17 { $form.Close() }
-New-Tile "Startup & API Timings" 19 { Show-CafeStartupApiTimings }
-Complete-CafeTimingOperation -Id $script:DashboardToolsTilesTimingId -Outcome 'Success'
-$script:DashboardDpiControlsTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Manual DPI controls' -Group Startup
-$manualDpiPanel=New-Object System.Windows.Forms.Panel
-$manualDpiPanel.Size=New-Object System.Drawing.Size(198,58)
-$manualDpiPanel.Margin=New-Object System.Windows.Forms.Padding(3)
-$manualDpiPanel.BackColor=$PANEL
-
-$manualDpiLabel=New-Object System.Windows.Forms.Label
-$manualDpiLabel.Text='DPI (100 - 25600)'
-$manualDpiLabel.Location=New-Object System.Drawing.Point(10,3)
-$manualDpiLabel.Size=New-Object System.Drawing.Size(178,16)
-$manualDpiLabel.Font=New-Object System.Drawing.Font('Segoe UI',8)
-$manualDpiLabel.ForeColor=$WHITE
-$manualDpiPanel.Controls.Add($manualDpiLabel)
-
-$script:ManualDpiInput=New-Object System.Windows.Forms.TextBox
-$script:ManualDpiInput.Text=''
-$script:ManualDpiInput.Location=New-Object System.Drawing.Point(10,26)
-$script:ManualDpiInput.Size=New-Object System.Drawing.Size(54,24)
-$script:ManualDpiInput.MaxLength=5
-$script:ManualDpiInput.Font=New-Object System.Drawing.Font('Segoe UI',9)
-$script:ManualDpiInput.ForeColor=$WHITE
-$script:ManualDpiInput.BackColor=$BG
-$manualDpiPanel.Controls.Add($script:ManualDpiInput)
-
-$script:ManualDpiChangeButton=New-Object System.Windows.Forms.Button
-$script:ManualDpiChangeButton.Text='Change DPI'
-$script:ManualDpiChangeButton.Location=New-Object System.Drawing.Point(72,22)
-$script:ManualDpiChangeButton.Size=New-Object System.Drawing.Size(116,30)
-$script:ManualDpiChangeButton.Font=New-Object System.Drawing.Font('Segoe UI',8,[System.Drawing.FontStyle]::Bold)
-$script:ManualDpiChangeButton.FlatStyle='Flat'
-$script:ManualDpiChangeButton.FlatAppearance.BorderSize=0
-$script:ManualDpiChangeButton.BackColor=$BLUE
-$script:ManualDpiChangeButton.ForeColor=$WHITE
-$script:ManualDpiChangeButton.Cursor=[System.Windows.Forms.Cursors]::Hand
-$script:ManualDpiChangeButton.Add_Click({
-    try {
-        $dpi=ConvertTo-ManualLogitechDPI -Text $script:ManualDpiInput.Text
-        Write-Log ('Clicked: Change DPI ('+$dpi+')')
-        Invoke-LogitechDpiButton -DPI $dpi
-    } catch {
-        Write-Log ('Invalid custom Logitech DPI: '+$_.Exception.Message) 'ERROR'
-        [void][System.Windows.Forms.MessageBox]::Show($_.Exception.Message,'Change DPI','OK','Warning')
-        $script:ManualDpiInput.Focus()
-        $script:ManualDpiInput.SelectAll()
-    }
-})
-$manualDpiPanel.Controls.Add($script:ManualDpiChangeButton)
-$script:ManualDpiInput.Add_KeyDown({
-    param($sender,$eventArgs)
-    if($eventArgs.KeyCode -eq [System.Windows.Forms.Keys]::Enter){
-        $eventArgs.SuppressKeyPress=$true
-        $script:ManualDpiChangeButton.PerformClick()
-    }
-})
-$toolsFlow.Controls.Add($manualDpiPanel)
-Complete-CafeTimingOperation -Id $script:DashboardDpiControlsTimingId -Outcome 'Success'
+# Portable Tools controls constructed on first tab selection.
 # New-Tile "Set DPI 800 (Onboard)" 19
 
 

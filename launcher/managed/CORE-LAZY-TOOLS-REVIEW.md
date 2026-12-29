@@ -39,3 +39,44 @@ profile. Include time to first Tools entry, mandatory proof/parse time,
 median/worst-case, unknown fields and pending local edit protection. Do not
 execute the unrelated Codex unsigned startup package, create replacement
 signing keys, publish or install from source-only evidence.
+
+
+## Canonical portable reuse (current source-only review)
+
+The preceding managed-only sections are the original historical review. The
+canonical portable dashboard now contains that exact reviewed lazy Tools
+initializer, including its owned-control/failure cleanup, closed state, exact
+label helper, 13 original tiles and manual DPI panel. It does not add a second
+initializer. Core/Home packaging only specialize the exact family comment
+markers; independent reconstruction compares the entire marker-bounded
+regions, checks the family marker inventory and restores the complete raw BAT
+for byte comparison. The original template remains historical reference, not
+a second executable source. Apart from family comments, the portable Tools
+implementation equals the previous managed initializer byte-for-byte.
+
+At the review base 2da45c84821f6143eba09a3b343d05a14a6a6a38, the old and new
+Tools-transform outputs are byte-identical in both managed families:
+Core SHA-256 6306f500c88f77b7a8a407f017d1e5de118944c078206e6451c582a68a134d31,
+Home SHA-256 0efd9f70ae5d09089d9c4877a10399c1bda8b363ea28a217f417841419d76b3c.
+Canonical portable size 997037 bytes, within the unchanged 999139-byte cap.
+Separate exact disposable package builds at the same synthetic review version
+also matched every ZIP entry digest between the unmodified base and this
+source: Core cafe.bat 58ddfef8a3c2211bcd01041ace1ee40ebd1be4c4c6d6aa16c4874556fae75799;
+Home cafe.bat 7edb0542552603b55e8e44e2d81d47a2c2fe5f883c446265926c3078dbff8894
+and HomeRemote.ps1 d7eecd635891c9f02a17c8a36d62438b8f6ba4ae4fb3312209d10edfd2a0a108.
+These were independent local PrepareAttestation builds, not signed/published
+runtime proofs or installed versions.
+There is no managed speedup from this change because those routes already
+used this initializer. The portable launcher gains deferred UI allocation,
+not a demonstrated first-paint improvement. The native fixture also exercises
+the portable canonical BAT, runs the same failure/retry and action-scope
+assertions, and records hidden first-use/revisit fixture timing separately
+from real launch timing.
+
+No change to profile data, fallback, current action checks, dashboard shell,
+Settings (portable/Home remain eager; Core already lazy), retained log
+hydration, proof/download/update policy, or release authorization. Home
+Settings deliberately remains separate: it injects guarded owner/Starter
+controls and refreshes live state on entry; do not generalize its initialization
+contract without dedicated source/measurements and tests. All published
+versions and installed files are untouched.

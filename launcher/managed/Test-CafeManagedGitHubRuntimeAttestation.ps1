@@ -13,54 +13,32 @@ function Reject([scriptblock]$Action,[string]$Label){
     try{$null=& $Action}catch{$failed=$true}
     if(-not $failed){throw "Accepted invalid fixture: $Label"}
 }
-# Reverse the family-specific lazy Tools transform using raw source regions and
-# the checked-in template. Reject missing/extra transformed evidence; every
-# other original byte must survive the existing raw reconstruction below.
+# Reverse only the exact family markers. The canonical source is already lazy;
+# comparing the full restored raw BAT below rejects every non-marker change.
 function Undo-ExactCoreLazyTools([string]$Text,[ValidateSet('Core','Home')][string]$Family){
-    $raw=[IO.File]::ReadAllText((Join-Path $repo 'cafe.bat'));$lf=[string][char]13+[string][char]10
-    function Raw-Region([string]$start,[string]$end){
-        $at=$raw.IndexOf($start,[StringComparison]::Ordinal);$last=$raw.IndexOf($end,[StringComparison]::Ordinal)+$end.Length
-        if($at -lt 0 -or $last -le $at){throw 'Missing raw Tools region.'};$raw.Substring($at,$last-$at)
-    }
-    $gridOriginal=Raw-Region '$toolsGrid=New-Object System.Windows.Forms.TableLayoutPanel' '$toolsGrid.Controls.Add($toolsFlow,0,1)'
-    $actionOriginal=Raw-Region '$script:DashboardActionTilesTimingId=Start-CafeTimingOperation -Type ''Local'' -Name ''Dashboard action tiles'' -Group Startup' 'Complete-CafeTimingOperation -Id $script:DashboardActionTilesTimingId -Outcome ''Success'''
-    $toolsOriginal=Raw-Region '$script:DashboardToolsTilesTimingId=Start-CafeTimingOperation -Type ''Local'' -Name ''Tools & Apps tiles'' -Group Startup' 'Complete-CafeTimingOperation -Id $script:DashboardDpiControlsTimingId -Outcome ''Success'''
-    $gridRows=@(foreach($row in $gridOriginal.Split("`n")){
-        $line=$row.TrimEnd([char]13)
-        if($line -ceq '$utilities.Controls.Add($toolsGrid)'){continue}
-        if($line -ceq '$toolsGrid.Controls.Add((New-CafeLabel -Text ''TOOLS & APPLICATIONS   |   Separate from profiles'' -FontSize 13 -Strong),0,0)'){
-            $line.Replace('New-CafeLabel','New-CafeCoreToolsLabel');continue
+    $raw=[IO.File]::ReadAllText((Join-Path $repo 'cafe.bat'))
+    $other=if($Family -ceq 'Core'){'HOME'}else{'CORE'}
+    foreach($suffix in 'TOOLS_STATE_V1','LAZY_TOOLS_V1'){
+        $portable='CAFE_ATTESTED_PORTABLE_'+$suffix
+        $familyMarker='CAFE_ATTESTED_'+$Family.ToUpperInvariant()+'_'+$suffix
+        if([regex]::Matches($raw,[regex]::Escape($portable)).Count -ne 2 -or
+           [regex]::Matches($Text,[regex]::Escape($familyMarker)).Count -ne 2 -or
+           $Text.Contains($portable) -or $Text.Contains('CAFE_ATTESTED_'+$other+'_'+$suffix)){
+            throw 'Exact managed Tools family marker multiplicity differs.'
         }
-        $line
-        if($line -cmatch '^\$(toolsGrid|toolsFlow)=New-Object '){'$script:CafeCoreToolsOwned.Add($'+$Matches[1]+')'}
-    })
-    function Later-Rows([string]$region){
-        @(foreach($rawRow in $region.Split("`n")){
-            $row=$rawRow.TrimEnd([char]13).Replace('-Group Startup','-Group Later');$row
-            if($row -cmatch '^Complete-CafeTimingOperation -Id (\$script:Dashboard(?:ActionTiles|ToolsTiles|DpiControls)TimingId) -Outcome ''Success''$'){$Matches[1]+'=0'}
-            if($row -cmatch '^(\$(?:manualDpiPanel|manualDpiLabel|script:ManualDpiInput|script:ManualDpiChangeButton))=New-Object '){'$script:CafeCoreToolsOwned.Add('+$Matches[1]+')'}
-        }) -join $lf
+        # Compare each exact marker-bounded region before reversing. This rejects
+        # altered callbacks and state independently of the final raw comparison.
+        $before='# '+$portable; $after='# END_'+$portable
+        $at=$raw.IndexOf($before,[StringComparison]::Ordinal)
+        $end=$raw.IndexOf($after,[StringComparison]::Ordinal)
+        if($at -lt 0 -or $end -le $at){throw 'Canonical Tools region order differs.'}
+        $expected=$raw.Substring($at,$end+$after.Length-$at).Replace($portable,$familyMarker)
+        if([regex]::Matches($Text,[regex]::Escape($expected)).Count -ne 1){throw 'Exact managed Tools region bytes differ.'}
+        $Text=$Text.Replace($familyMarker,$portable)
     }
-    $template=([IO.File]::ReadAllText((Join-Path $repo 'launcher/managed/CafeCoreLazyToolsTemplate.txt')).TrimEnd([char]13,[char]10) -replace '\r?\n',$lf)
-    $marker='# POWERSHELL_GUI'+$lf;$at=$raw.IndexOf($marker,[StringComparison]::Ordinal)
-    if($at -lt 0){throw 'Raw Tools helper marker missing.'}
-    $tokens=$null;$errors=$null;$ast=[Management.Automation.Language.Parser]::ParseInput($raw.Substring($at+$marker.Length),[ref]$tokens,[ref]$errors)
-    $label=@($ast.EndBlock.Statements|Where-Object {$_ -is [Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -ceq 'New-CafeLabel'})
-    if($errors.Count -or $label.Count -ne 1){throw 'Raw Tools label helper differs.'}
-    $labelRows=foreach($row in $label[0].Extent.Text.Split("`n")){
-        $line=$row.TrimEnd([char]13)
-        if($line -ceq 'function New-CafeLabel {'){'function New-CafeCoreToolsLabel {';continue}
-        $line;if($line.Trim() -ceq '$label=New-Object System.Windows.Forms.Label'){'    $script:CafeCoreToolsOwned.Add($label)'}
-    }
-    $expect=$template.Replace('@@LABEL@@',($labelRows -join $lf)).Replace('@@GRID@@',($gridRows -join $lf)).Replace('@@ACTIONS@@',(Later-Rows $actionOriginal)).Replace('@@TOOLS@@',(Later-Rows $toolsOriginal))
-    $state=@('# CAFE_ATTESTED_CORE_TOOLS_STATE_V1','$script:CafeCoreToolsReady=$false;$script:CafeCoreToolsBuilding=$false;$script:CafeCoreToolsCleanupFailed=$false','$script:CafeCoreToolsOwned=$null;$script:toolsFlow=$null;$script:ManualDpiInput=$null;$script:ManualDpiChangeButton=$null','# END_CAFE_ATTESTED_CORE_TOOLS_STATE_V1') -join $lf
-    if($Family -ceq 'Home'){
-        $expect=$expect.Replace('CAFE_ATTESTED_CORE_LAZY_TOOLS_V1','CAFE_ATTESTED_HOME_LAZY_TOOLS_V1')
-        $state=$state.Replace('CAFE_ATTESTED_CORE_TOOLS_STATE_V1','CAFE_ATTESTED_HOME_TOOLS_STATE_V1')
-    }
-    $remove=[ordered]@{};$remove[$expect]=$actionOriginal;$remove[$state]=$gridOriginal;$remove[('# '+$Family+' Tools controls constructed on first tab selection.')]=$toolsOriginal
-    $remove[$lf+"`tif(`$script:CafeCoreToolsBuilding -and -not `$EditProfile){`$script:CafeCoreToolsOwned.Add(`$button)}"]=''
-    foreach($key in $remove.Keys){if([regex]::Matches($Text,[regex]::Escape($key)).Count -ne 1){throw 'Exact Core lazy Tools bytes or multiplicity differs.'};$Text=$Text.Replace($key,$remove[$key])}
+    $comment='# '+$Family+' Tools controls constructed on first tab selection.'
+    if([regex]::Matches($Text,[regex]::Escape($comment)).Count -ne 1){throw 'Exact Tools family comment differs.'}
+    $Text=$Text.Replace($comment,'# Portable Tools controls constructed on first tab selection.')
     return $Text
 }
 # Independently reconstruct exact Core Settings transform. This reverses

@@ -59,6 +59,8 @@ try{
         'PASS: exact generated Core source, existing freshness/revision gates, hidden Tools and Settings; shared close/transport checks run with Home.'
         return
     }
+    & powershell.exe -NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'Test-CafeCoreLazyToolsTab.ps1') -ManagedPayloadPath $rawPath -Family Portable
+    if($LASTEXITCODE){throw 'Canonical portable Tools fixture failed.'}
     # Native hidden form's actual generated cleanup condition. No window shown.
     $lines=[IO.File]::ReadAllLines((Join-Path $dir 'home\cafe.bat'))
     $marker=[Array]::IndexOf($lines,'# POWERSHELL_GUI');$tokens=$null;$errors=$null
