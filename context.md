@@ -60,6 +60,8 @@ failure, and keep source/fixture/build/published/installed evidence separate.
 .\dev.ps1 build -Component Runner
 .\dev.ps1 release
 .\dev.ps1 release -Online
+.\dev.ps1 dashboard -Online
+.\dev.ps1 dashboard -Online -Json
 ```
 
 The default check is local: CRLF-aware Git diff, exact working/staged canonical
@@ -73,6 +75,8 @@ No command publishes, installs, starts Cafe, creates a release tag or
 dispatches a workflow. Online commands require an already authorized gh.exe
 on PATH; they do not ask for or expose credentials. Use
 tools/Test-DevCommands.ps1 for the actual local wrapper fixture.
+
+**Read-only release dashboard:** `dev.ps1 dashboard -Online` (or `-Json`) produces a current timestamped candidate / promotion / published / installed table using the existing fixed-repository GitHub metadata and proof-step/retained-artifact readers. Direct equivalent: `py -B tools/cafe_release_dashboard.py --format json`. If the already-authorized trusted GitHub CLI is not on PATH, use `-GitHubCli <absolute gh.exe path>` (Python `--gh <path>`). It distinguishes a skipped candidate from a green overall workflow, independently identifies protected owner review via the pending-deployments endpoint, and never treats a successful promotion run as publication or a release as installation. The bounded recent-run scope and Unknown statuses are explicit; Controller's prior verified build is shown separately when runtime-only attempts omitted it. No credentials, device identifiers, local pairing or installed proof files are read or included; private installed acceptance remains Unknown unless independently checked elsewhere. CLI Markdown/JSON is emitted to stdout only. The existing [Sync README component versions workflow](https://github.com/fabjoncela/Cs-script/actions/workflows/sync-component-versions.yml) also renders the read-only Markdown in a separate GitHub Actions Summary job with contents/actions read permissions, checking out only main without persisted credentials. Its optional manual dashboard_only flag defaults false (preserving existing sync semantics); selecting true skips the README write job and refreshes only Summary. Nothing in the summary authorizes release operations; do not commit private PC evidence. Existing releases, router, approvals and protected deployment behavior stay unchanged.
 
 Direct commands remain available when a narrower underlying test is useful.
 
