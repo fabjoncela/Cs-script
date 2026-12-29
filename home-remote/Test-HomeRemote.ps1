@@ -144,7 +144,7 @@ try{
 
     # Source-only update display tests use in-memory trial witness and
     # inert controls. No controller call, process, network or tray opened.
-    foreach($name in 'Test-HomeCafeUpdateWitness','Test-HomeCafeUpdateReadiness','Get-HomeCafeUpdateBusy','Get-HomeCafeUpdateMenuGate','Get-HomeCafeUpdateDisplay','Update-HomeCafeUpdateTrayLabel','Set-HomeTrayOpenCafeMenuItem'){
+    foreach($name in 'Test-HomeCafeUpdateWitness','Test-HomeCafeUpdateReadiness','Get-HomeCafeUpdateBusy','Get-HomeCafePendingUpdatePhase','Get-HomeCafeUpdateMenuGate','Get-HomeCafeUpdateDisplay','Update-HomeCafeUpdateTrayLabel','Set-HomeTrayOpenCafeMenuItem'){
         $fn=$agentAst.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name},$true)
         if(-not $fn){throw 'Missing local update display helper'}
         . ([scriptblock]::Create($fn.Extent.Text))
@@ -206,6 +206,54 @@ try{
         # waiting for fresh readiness; unrelated normal actions retain their
         # original availability. No live menu or action is opened.
         $openItem=$fixtureMenu.Items.Add('Open Cafe')
+        # Exact new native menu projection accepts only the current verified
+        # in-process optional status, not V1 Boolean Poll, stale/wrong phase
+        # or a changed pair. Use an inert local pair file and real digest.
+        & {
+            foreach($name in 'Test-HomeManagedSafeItem','Get-HomeManagedFileDigest'){
+                $fn=$agentAst.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name},$true)
+                . ([scriptblock]::Create($fn.Extent.Text))
+            }
+            $configPath=Join-Path $tmp 'phase-pair.test'
+            $revokePending=Join-Path $tmp 'phase-unpair.test'
+            [IO.File]::WriteAllText($configPath,'inert fixture only')
+            $pair=Get-HomeManagedFileDigest $configPath
+            $row=@{Phase='checking';AgeMilliseconds=100L;Owner='S-1-5-21-1-2-3-1001';Controller='a'*64;
+                Pair=$pair;Version='2026.12.26.9';Source='b'*40;ProcessId=[int]$PID}
+            $boot=[pscustomobject]@{Status='BootRuntimeVerifiedHeld';HandoffLock=@{CanWrite=$true};
+                Record=@{owner=$row.Owner;controller=$row.Controller};Slot=@{Status='RetainedProofVerifiedHeld';Family='Home';Version=$row.Version;SourceSha=$row.Source};
+                IdleUpdatePoll={throw 'Read-only projection must never poll.'}}
+            $managed=@{GitHubStartupOnly=$true;GitHubBoot=$boot;ProcessId=$PID;Version=$row.Version}
+            $state=@{Quitting=$false};$tick=@{}
+            if((Get-HomeCafePendingUpdatePhase $managed $state) -cne 'none'){throw 'V1 Boolean Poll projected pending update.'}
+            $boot|Add-Member -Name IdleUpdateStatus -MemberType NoteProperty -Value ({$row}.GetNewClosure())
+            foreach($phase in 'checking','updating'){
+                $row.Phase=$phase
+                $tick.CafePendingUpdatePhase=Get-HomeCafePendingUpdatePhase $managed $state
+                $gate=Get-HomeCafeUpdateMenuGate $tick $state $null $now
+                Set-HomeTrayOpenCafeMenuItem $openItem 'available' $gate
+                $want=if($phase -ceq 'checking'){'Open Cafe (checking for update)'}else{'Open Cafe (is updating)'}
+                if($gate -cne $phase -or $openItem.Enabled -or $openItem.Text -cne $want){throw 'Native pre-confirmation menu projection differs.'}
+                $null=Update-HomeCafeUpdateTrayLabel $fixtureView $tick $state $null $now
+                $labelText=if($phase -ceq 'checking'){'Cafe update check in progress'}else{'Cafe update pending; wait to reopen'}
+                if(-not $fixtureLabel.Available -or $fixtureLabel.ForeColor.Name -cne 'DarkGoldenrod' -or $fixtureLabel.Text -cne $labelText){
+                    throw 'Native pending status label is not honest or visible.'
+                }
+            }
+            foreach($change in @(@{Phase='Starter'},@{AgeMilliseconds=300000L},@{AgeMilliseconds=-1L},@{AgeMilliseconds='0'},
+                @{ProcessId=([int]$PID+1)},@{Controller='c'*64},@{Source='c'*40},@{Owner='S-1-5-21-1-2-3-1002'},@{Version='2026.12.26.8'},@{Pair='c'*64},@{extra='not a contract field'})){
+                $valid=$row.Clone();foreach($key in $change.Keys){$row[$key]=$change[$key]}
+                if((Get-HomeCafePendingUpdatePhase $managed $state) -cne 'none'){throw 'Invalid/wrong/expired pending evidence admitted.'}
+                $row.Clear();foreach($key in $valid.Keys){$row[$key]=$valid[$key]}
+            }
+            [IO.File]::AppendAllText($configPath,'changed')
+            if((Get-HomeCafePendingUpdatePhase $managed $state) -cne 'none'){throw 'Changed paired state projected update.'}
+            $tick.CafePendingUpdatePhase=Get-HomeCafePendingUpdatePhase $managed $state
+            Set-HomeTrayOpenCafeMenuItem $openItem 'available' (Get-HomeCafeUpdateMenuGate $tick $state $null $now)
+            if(-not $openItem.Enabled -or $openItem.Text -cne 'Open Cafe'){throw 'Ending pending phase did not restore checked availability.'}
+            Set-HomeTrayOpenCafeMenuItem $openItem 'busy' 'none'
+            if($openItem.Enabled){throw 'Ending phase bypassed real availability.'}
+        }
         $gateTick=@{CafeUpdateWitness=$witness;CafeUpdateClock=[pscustomobject]@{ElapsedMilliseconds=1000L}}
         $gateState=@{Ready=$false;Paused=$false;Quitting=$false}
         $notReady=$record.Clone();$notReady.ready=$false
@@ -272,6 +320,15 @@ try{
         throw 'Open Cafe update inhibition must apply to menu opening, live transition and actual click without changing the normal route.'
     }
 
+    # The actual local monitor is polled before checking the desktop lease,
+    # so a verified offer can be projected while an open Cafe still blocks
+    # commitment. The optional callback does not run the poll a second time.
+    $idleFn=$agentAst.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Request-HomeGitHubIdleYield'},$true)
+    if($idleFn.Extent.Text -notmatch '(?s)IdleUpdatePoll.*?\$available=& \$Managed.GitHubBoot.IdleUpdatePoll.*?Enter-HomeIdleDesktopFence' -or
+       $trayFn.Extent.Text -notmatch '(?s)\$menu.Add_Opening\(\{.*?Get-HomeCafePendingUpdatePhase.*?Get-HomeCafeUpdateMenuGate' -or
+       $trayFn.Extent.Text -notmatch '(?s)\$openCafeItem.Add_Click\(\{.*?Get-HomeCafePendingUpdatePhase.*?Get-HomeCafeUpdateMenuGate'){
+        throw 'Fresh pending phase does not cover the actual menu/open route and deferred desktop lease.'
+    }
     if((Get-HomeAgentSummary $status $true $now) -cne 'Agent paused; dashboard connected' -or
        (Get-HomeAgentSummary $status $false $now) -cne 'Agent not running'){
         throw 'Live paused and stopped statuses must remain distinct.'

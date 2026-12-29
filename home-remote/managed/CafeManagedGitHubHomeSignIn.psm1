@@ -1305,6 +1305,20 @@ function Set-CafeRemoteDiscoveryExpired($Monitor,$Boot,[long]$Elapsed){
     $Boot.RemoteCenter.Outcome=@{Updates=@{cafe='failed';agent='failed'};StarterVersion=$null}
     return $true
 }
+# Display-only observation of an actual local worker or verified Home offer.
+# V1 Poll stays Boolean. No status read consumes a request, collects the
+# worker, changes the offer, retries or grants any authority.
+function Get-CafeHomeIdleUpdateDisplayPhase($Monitor,[long]$Elapsed){
+    if($Monitor.Closed -or $Elapsed -lt 0){return}
+    $phase='';$started=[long]-1
+    if($Monitor.Offered -is [string] -and $Monitor.Offered -cmatch '\A\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8}\z'){
+        $phase='updating';$started=$Monitor.HomeOfferedAt
+    }elseif($Monitor.Manual -and $Monitor.Pending -and -not $Monitor.Remote){
+        $phase='checking';$started=$Monitor.ManualStartedAt
+    }
+    if(-not $phase -or $started -lt 0 -or $Elapsed -lt $started -or ($Elapsed-$started) -ge 300000){return}
+    @{Phase=$phase;AgeMilliseconds=[long]($Elapsed-$started)}
+}
 function New-CafeGitHubHomeIdleMonitor($Boot) {
     $root=[IO.Path]::GetDirectoryName($Boot.HandoffLock.Name)
     $selectionModule=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubHomeUpdateState.psm1') -DisableNameChecking -PassThru
@@ -1312,9 +1326,21 @@ function New-CafeGitHubHomeIdleMonitor($Boot) {
     $runtime=(Get-Command Save-CafeGitHubHomeUpdateCandidate -CommandType Function -ErrorAction Stop).Module.Path
     $clock=[Diagnostics.Stopwatch]::StartNew()
     $remaining=Get-CafeHomeRemainingQuotaMilliseconds $script:HomeGitHubQuotaBackoffUtcTicks ([DateTime]::UtcNow.Ticks)
-    $monitor=@{Remote=$false;RemoteExpired=$false;RemoteDeadline=[long]0;Next=[long][TimeSpan]::FromHours(4).TotalMilliseconds;QuotaUntil=$remaining;Worker=$null;Pending=$null;Offered='';Manual=$false}
+    $monitor=@{Remote=$false;RemoteExpired=$false;RemoteDeadline=[long]0;Next=[long][TimeSpan]::FromHours(4).TotalMilliseconds;QuotaUntil=$remaining;Worker=$null;Pending=$null;Offered='';Manual=$false;ManualStartedAt=[long]-1;HomeOfferedAt=[long]-1;Closed=$false}
     $signal=$null
-    try{$signal=New-CafeGitHubHomeManualUpdateSignal $Boot.Record (Get-CafeControllerPairDigest @{Root=$root}) $Boot.Slot}catch{}
+    $displayBinding=$null
+    try{
+        $pair=Get-CafeControllerPairDigest @{Root=$root}
+        $signal=New-CafeGitHubHomeManualUpdateSignal $Boot.Record $pair $Boot.Slot
+        if($Boot.Record.owner -cmatch '\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z' -and
+           $Boot.Record.controller -cmatch '\A[a-f0-9]{64}\z' -and $pair -cmatch '\A[a-f0-9]{64}\z' -and
+           $Boot.Slot.Status -ceq 'RetainedProofVerifiedHeld' -and $Boot.Slot.Family -ceq 'Home' -and
+           $Boot.Slot.Version -cmatch '\A\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8}\z' -and $Boot.Slot.SourceSha -cmatch '\A[a-f0-9]{40}\z'){
+            $displayBinding=@{Owner=$Boot.Record.owner;Controller=$Boot.Record.controller;Pair=$pair;Version=$Boot.Slot.Version;Source=$Boot.Slot.SourceSha}
+        }
+    }catch{}
+    $phaseCommand=$ExecutionContext.InvokeCommand.GetCommand('Get-CafeHomeIdleUpdateDisplayPhase',[Management.Automation.CommandTypes]::Function)
+    $pairCommand=$ExecutionContext.InvokeCommand.GetCommand('Get-CafeControllerPairDigest',[Management.Automation.CommandTypes]::Function)
     $checkDue=$ExecutionContext.InvokeCommand.GetCommand('Get-CafeGitHubHomeUpdateCheckDisposition',[Management.Automation.CommandTypes]::Function)
     $diagnostic=$ExecutionContext.InvokeCommand.GetCommand('Write-CafeHomeControllerMaintenanceDiagnostic',[Management.Automation.CommandTypes]::Function)
     $failureCode=$ExecutionContext.InvokeCommand.GetCommand('Get-CafeHomeUpdateFailureCode',[Management.Automation.CommandTypes]::Function)
@@ -1402,6 +1428,7 @@ if($remoteCheck){return @{Updates=$status;StarterVersion=if($status.Contains('st
                     }elseif(-not $monitor.Worker.HadErrors -and $captured.Count -eq 1 -and
                        [string]$captured[0] -cmatch '\A(?:Starter:)?\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8}\z'){
                         $monitor.Offered=[string]$captured[0]
+                        if($monitor.Offered -cmatch '\A\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8}\z'){$monitor.HomeOfferedAt=[long]$clock.ElapsedMilliseconds}
                     }
                     if($monitor.Manual){
                         $outcome=if($monitor.Worker.HadErrors){'CheckFailed'}elseif($monitor.Offered){'VerifiedCandidate'}else{'NoNewVerifiedCandidate'}
@@ -1423,7 +1450,7 @@ if($remoteCheck){return @{Updates=$status;StarterVersion=if($status.Contains('st
                     & $diagnostic @{Root=$root} $operation Discovery $code
                     throw
                 }finally{
-                    $monitor.Worker.Dispose();$monitor.Worker=$null;$monitor.Pending=$null;$monitor.Manual=$false;$monitor.Remote=$false;$monitor.RemoteExpired=$false;$monitor.RemoteDeadline=[long]0
+                    $monitor.Worker.Dispose();$monitor.Worker=$null;$monitor.Pending=$null;$monitor.Manual=$false;$monitor.Remote=$false;$monitor.RemoteExpired=$false;$monitor.RemoteDeadline=[long]0;$monitor.ManualStartedAt=[long]-1
                 }
             }
             if($CollectRemote){return $false}
@@ -1444,6 +1471,7 @@ if($remoteCheck){return @{Updates=$status;StarterVersion=if($status.Contains('st
             $null=$monitor.Worker.AddScript($entry).AddArgument($runtime).AddArgument($policy).AddArgument($starter).AddArgument($signInPath).AddArgument($RemoteRequest.IsPresent)
             $monitor.Manual=($disposition -ceq 'Manual')
             $monitor.Pending=$monitor.Worker.BeginInvoke()
+            if($monitor.Manual){$monitor.ManualStartedAt=[long]$clock.ElapsedMilliseconds}
             $monitor.Remote=$RemoteRequest.IsPresent
             if($RemoteRequest){
                 $monitor.RemoteNext=$clock.ElapsedMilliseconds+60000
@@ -1458,7 +1486,27 @@ if($remoteCheck){return @{Updates=$status;StarterVersion=if($status.Contains('st
         }
         return $false
     }.GetNewClosure()
+    $status={
+        try{
+            # Nothing to read from disk or the route when no real phase exists.
+            $phase=& $phaseCommand $monitor $clock.ElapsedMilliseconds
+            if(-not $phase -or -not $displayBinding -or -not $Boot.HandoffLock.CanWrite -or
+               $Boot.Status -cne 'BootRuntimeVerifiedHeld' -or $Boot.Record.owner -cne $displayBinding.Owner -or
+               $Boot.Record.controller -cne $displayBinding.Controller -or $Boot.Slot.Status -cne 'RetainedProofVerifiedHeld' -or
+               $Boot.Slot.Family -cne 'Home' -or $Boot.Slot.Version -cne $displayBinding.Version -or
+               $Boot.Slot.SourceSha -cne $displayBinding.Source -or -not (& $Boot.StillOwnsRoute) -or
+               (& $pairCommand @{Root=$root}) -cne $displayBinding.Pair){return}
+            # Recheck monotonic age after route/pair observation; do not
+            # advertise a phase that expired during the read-only checks.
+            $phase=& $phaseCommand $monitor $clock.ElapsedMilliseconds
+            if(-not $phase){return}
+            $phase.Owner=$displayBinding.Owner;$phase.Controller=$displayBinding.Controller;$phase.Pair=$displayBinding.Pair
+            $phase.Version=$displayBinding.Version;$phase.Source=$displayBinding.Source;$phase.ProcessId=[int]$PID
+            return $phase
+        }catch{return}
+    }.GetNewClosure()
     $close={
+        $monitor.Closed=$true
         try{
             if($monitor.Worker){
                 try{if($monitor.Pending -and -not $monitor.Pending.IsCompleted){$monitor.Worker.Stop()}}catch{}
@@ -1466,7 +1514,7 @@ if($remoteCheck){return @{Updates=$status;StarterVersion=if($status.Contains('st
             }
         }finally{if($signal){$signal.Dispose()}}
     }.GetNewClosure()
-    @{Poll=$poll;Close=$close}
+    @{Poll=$poll;Status=$status;Close=$close}
 }
 
 function Get-CafeStarterIdleMonitorPolicy($Boot){
@@ -2518,6 +2566,10 @@ function Invoke-CafeGitHubHomeTrayFromVerifiedBoot($Boot) {
            $Boot.PSObject.Properties['UpdateState'] -and $Boot.UpdateState){
             $monitor=New-CafeGitHubHomeIdleMonitor $Boot
             $Boot.IdleUpdatePoll=$monitor.Poll
+            if($monitor['Status'] -is [scriptblock]){
+                if($Boot.PSObject.Properties['IdleUpdateStatus']){$Boot.IdleUpdateStatus=$monitor.Status}
+                else{$Boot|Add-Member NoteProperty IdleUpdateStatus $monitor.Status}
+            }
             if($Boot.PSObject.Properties['RemoteCenter']){$Boot.RemoteCenter.Check=$monitor.Poll}
         }
         # The optional component uses its distinct proof and journal. Its failure
@@ -2596,7 +2648,7 @@ function Invoke-CafeGitHubHomeTrayFromVerifiedBoot($Boot) {
         try{if($settingsHandoff){& $settingsHandoff.Close}}
         finally{
             if($Boot.PSObject.Properties['RemoteCenter']){$Boot.RemoteCenter.Check=$null}
-            if($monitor){$Boot.IdleUpdatePoll=$null;& $monitor.Close}
+            if($monitor){$Boot.IdleUpdatePoll=$null;if($Boot.PSObject.Properties['IdleUpdateStatus']){$Boot.IdleUpdateStatus=$null};& $monitor.Close}
         }
     }
 }

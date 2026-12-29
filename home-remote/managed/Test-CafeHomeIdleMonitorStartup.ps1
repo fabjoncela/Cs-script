@@ -29,7 +29,10 @@ function Call-Home($Origin,$Token,$Route,$Payload){
     @{job=$null}
 }
 if($Mode -cne 'Agent' -or $PackageHash -notmatch '^[a-f0-9]{64}$' -or
-   $VerifiedGitHubBoot.IdleUpdatePoll -isnot [scriptblock]){throw 'Actual boot did not construct its idle monitor.'}
+   $VerifiedGitHubBoot.IdleUpdatePoll -isnot [scriptblock] -or $VerifiedGitHubBoot.IdleUpdateStatus -isnot [scriptblock]){
+    throw 'Actual boot did not construct its idle monitor and optional read-only projection.'
+}
+if(& $VerifiedGitHubBoot.IdleUpdateStatus){throw 'Ordinary cold boot projected an update phase.'}
 if(& $VerifiedGitHubBoot.IdleUpdatePoll){throw 'Cold monitor performed an unrequested check.'}
 if(-not (Confirm-HomeGitHubTrayUpdate @{GitHubStartupOnly=$true;GitHubBoot=$VerifiedGitHubBoot;Version=$VerifiedGitHubBoot.Slot.Version} $null)){
     return 'VerifiedTrayTrialFailed'
@@ -72,7 +75,7 @@ return 'VerifiedTrayClosed'
             $script:HomeGitHubQuotaBackoffUtcTicks=$until
             $before=$observed.Count
             $result=Invoke-CafeGitHubHomeTrayFromVerifiedBoot $boot
-            if($result -cne 'VerifiedTrayClosed' -or $observed.Count -ne ($before+1) -or $boot.IdleUpdatePoll){
+            if($result -cne 'VerifiedTrayClosed' -or $observed.Count -ne ($before+1) -or $boot.IdleUpdatePoll -or $boot.IdleUpdateStatus){
                 throw 'Retained controller-trial startup did not reach exact health callback and release monitor.'
             }
         }

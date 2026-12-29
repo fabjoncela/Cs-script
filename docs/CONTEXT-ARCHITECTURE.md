@@ -482,10 +482,32 @@ No new popup, command, persisted flag,
 network call, timer, pairing/Starter change or status wire field is added.
 The installed Controller V1 IdleUpdatePoll Boolean cannot distinguish
 discovery/staging from ordinary idle or a separate Starter offer, and the
-retained fallback tray receives no fresh rollback verdict. Truthful
-pre-confirmation progress and rollback feedback require a later independently
-verified display-only Controller projection, not inference from an absent
-tray, mutable log, stale status or arbitrary version. No rollout claimed.
+retained fallback tray receives no fresh rollback verdict. Truthful pre-confirmation progress must not be inferred from an absent tray,
+mutable log, stale status, the writable manual AutoReset event, or a downloaded
+folder. **Source-only optional Controller projection:** a newer verified
+Controller can pass an in-process, read-only IdleUpdateStatus callback beside
+the unchanged V1 Boolean Poll. It observes the actual accepted local manual
+discovery worker (checking) or an exact verified Home offer collected by the
+existing Poll (updating, never a Starter offer or remote discovery). The
+current protected boot owner/controller/pair/current slot source+version and
+same-process identity must still match; monotonic phase age is bounded to
+five minutes. The Agent rechecks this exact binding and the actual pair on
+read; no status query consumes an event, starts/collects a worker, modifies
+selection, grants permissions or changes update authority. The UI uses
+"Open Cafe (checking for update)" while discovery is active and
+"Open Cafe (is updating)" while the real Home offer waits for existing idle
+gates. Both are disabled through menu opening, existing timer transition
+and click rechecks. Terminal failure/no candidate, invalid/expired identity,
+lost route or monitor close removes the extra indication; ordinary verified
+availability still decides whether the item can open. The existing
+post-confirmation readiness witness remains separate. Closing/reopening Cafe
+during a desktop lease can still defer actual commitment, and the queued
+manual request before the monitor accepts discovery is not an in-progress
+witness. **Installed Controller 26.6/V1 remains unchanged:** it has no phase
+projection or authenticated terminal results, so a runtime-only update
+cannot truthfully show the new pre-confirmation indication. A separately
+qualified compatible Controller upgrade is needed; no install, Starter
+migration, publication or rollout is authorized by this source change.
 
 ### Dashboard FC icon (source review)
 

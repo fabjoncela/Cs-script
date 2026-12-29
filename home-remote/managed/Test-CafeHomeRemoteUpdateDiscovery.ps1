@@ -207,6 +207,20 @@ if((Set-CafeRemoteDiscoveryExpired $boundaryMonitor $boundaryBoot 74999) -or $bo
 if(-not (Set-CafeRemoteDiscoveryExpired $boundaryMonitor $boundaryBoot 75000) -or $boundaryBoot.RemoteCenter.Outcome.Updates.cafe -cne 'failed'){throw 'Post-collection boundary failed to expire.'}
 $boundaryBoot.RemoteCenter.Outcome=$null
 if((Set-CafeRemoteDiscoveryExpired $boundaryMonitor $boundaryBoot 75001) -or $boundaryBoot.RemoteCenter.Outcome){throw 'Expiry republished the consumed receipt.'}
+$phaseFn=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Get-CafeHomeIdleUpdateDisplayPhase'},$true)
+if(-not $RetainedController266Review){
+    if(-not $phaseFn){throw 'Missing exact optional phase projection.'}
+    . ([scriptblock]::Create($phaseFn.Extent.Text))
+    $m=@{Closed=$false;Offered='';Manual=$true;Pending=$true;Remote=$false;ManualStartedAt=[long]1000;HomeOfferedAt=[long]-1}
+    if((Get-CafeHomeIdleUpdateDisplayPhase $m 1000).Phase -cne 'checking' -or
+       (Get-CafeHomeIdleUpdateDisplayPhase $m 300999).AgeMilliseconds -ne 299999 -or
+       (Get-CafeHomeIdleUpdateDisplayPhase $m 301000) -or (Get-CafeHomeIdleUpdateDisplayPhase $m 999)){throw 'Manual check age fence differs.'}
+    $m.Pending=$false;$m.Manual=$false;$m.Offered='Starter:2026.12.26.99';$m.HomeOfferedAt=1000L
+    if(Get-CafeHomeIdleUpdateDisplayPhase $m 1100){throw 'Starter offer projected Cafe update.'}
+    $m.Offered='2026.12.26.99';$m.HomeOfferedAt=1000L
+    if((Get-CafeHomeIdleUpdateDisplayPhase $m 1100).Phase -cne 'updating' -or (Get-CafeHomeIdleUpdateDisplayPhase $m 301000)){throw 'Verified Home offer age fence differs.'}
+    $m.Closed=$true;if(Get-CafeHomeIdleUpdateDisplayPhase $m 1100){throw 'Closed monitor projected progress.'}
+}
 $bridgeRoot=Join-Path ([IO.Path]::GetTempPath()) ('CafeHomeBridgeFixture-'+[guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($bridgeRoot)
 $bridgeSource=$monitor.Extent.Text
@@ -217,7 +231,8 @@ $script:fixtureDisposition='Wait'
 $script:fixtureDiagnostics=[Collections.Generic.List[string]]::new()
 function Get-CafeHomeRemainingQuotaMilliseconds($a,$b){return [long]0}
 function New-CafeGitHubHomeManualUpdateSignal($a,$b,$c){return}
-function Get-CafeControllerPairDigest($x){return 'a'*64}
+$script:fixturePair='a'*64;$script:fixtureOwnsRoute=$true
+function Get-CafeControllerPairDigest($x){return $script:fixturePair}
 function Get-CafeGitHubHomeUpdateCheckDisposition($a,$b,$c){return $script:fixtureDisposition}
 function Write-CafeHomeControllerMaintenanceDiagnostic($a,$b,$c,$d){$script:fixtureDiagnostics.Add($b+' '+$c+' '+$d)}
 function Get-CafeHomeUpdateFailureCode($a){return 'FixtureFailure'}
@@ -234,22 +249,52 @@ function Test-CafeVerifiedGitHubHomeRuntimeUpdateContract($slot){return $true}
     [IO.File]::WriteAllText($bridgeRuntime,@'
 function Save-CafeGitHubHomeUpdateCandidate{
     param($CurrentVersion,$VerifierPath,$TrustedRootPath,$IndependentVerifierSha256,$IndependentRootSha256)
-    if($VerifierPath -cin @('slow','slowfail')){Start-Sleep -Milliseconds 350}
-    if($VerifierPath -cin @('fail','slowfail')){throw 'fixture failure'}
-    if($VerifierPath -ceq 'ok'){return 'UpToDate'}
+    if($VerifierPath -cin @('slow','slowfail','manualok','manualfail','manualcandidate')){Start-Sleep -Milliseconds 350}
+    if($VerifierPath -cin @('fail','slowfail','manualfail')){throw 'fixture failure'}
+    if($VerifierPath -cin @('ok','manualok')){return 'UpToDate'}
     $slot=[pscustomobject]@{Version='2026.12.26.99'};$slot|Add-Member ScriptMethod Dispose {};return $slot
 }
 '@,$encoding)
     Import-Module $bridgeRuntime -Force
-    foreach($case in 'ok','fail','slow','slowfail','scheduled'){
+    $cases=@('ok','fail','slow','slowfail','scheduled')
+    if(-not $RetainedController266Review){$cases+=@('manualok','manualfail','manualcandidate')}
+    foreach($case in $cases){
         # Timely success and failure retain production budget, so their actual
         # outcomes cannot be silently accepted as timeouts on a busy runner.
         $caseSource=if($case -cin @('slow','slowfail')){$bridgeSource.Replace('$requestStarted+75000','$requestStarted+100')}else{$bridgeSource}
         . ([scriptblock]::Create($caseSource))
-        $script:fixtureDiagnostics.Clear();$script:fixtureDisposition=if($case -ceq 'scheduled'){'Scheduled'}else{'Wait'}
-        $lock=[IO.FileStream]::new($lockPath,'CreateNew','ReadWrite','None');$boot=[pscustomobject]@{HandoffLock=$lock;Record=@{owner='fixture';verifierPath=$case;rootPath='fixture';verifier='a'*64;root='b'*64};Slot=@{};RemoteCenter=@{Outcome=$null};StillOwnsRoute={$true}};$m=$null
+        $script:fixtureDiagnostics.Clear();$script:fixturePair='a'*64;$script:fixtureOwnsRoute=$true;$script:fixtureDisposition=if($case -ceq 'scheduled'){'Scheduled'}elseif($case -clike 'manual*'){'Manual'}else{'Wait'}
+        $lock=[IO.FileStream]::new($lockPath,'CreateNew','ReadWrite','None');$boot=[pscustomobject]@{Status='BootRuntimeVerifiedHeld';HandoffLock=$lock;Record=@{owner='S-1-5-21-1-2-3-1001';controller='a'*64;verifierPath=$case;rootPath='fixture';verifier='a'*64;root='b'*64};Slot=@{Status='RetainedProofVerifiedHeld';Family='Home';Version='2026.12.26.2';SourceSha='b'*40};RemoteCenter=@{Outcome=$null};StillOwnsRoute={$script:fixtureOwnsRoute}};$m=$null
         try{
             $m=New-CafeGitHubHomeIdleMonitor $boot
+            if($case -clike 'manual*'){
+                if((& $m.Status) -or (& $m.Poll)){throw 'Cold monitor or manual discovery falsely claimed offer.'}
+                $script:fixtureDisposition='Wait'
+                $checking=& $m.Status
+                if($checking.Phase -cne 'checking' -or $checking.Pair -cne ('a'*64) -or $checking.Controller -cne ('a'*64) -or
+                   $checking.Version -cne $boot.Slot.Version -or $checking.Source -cne $boot.Slot.SourceSha -or $checking.ProcessId -ne $PID){
+                    throw 'Actual accepted asynchronous local discovery missing bound check phase.'
+                }
+                # Repeated projection does not consume or collect the worker.
+                if((& $m.Status).Phase -cne 'checking'){throw 'Status callback consumed pending check.'}
+                $sw=[Diagnostics.Stopwatch]::StartNew()
+                while(-not @($script:fixtureDiagnostics|Where-Object {$_ -match 'HomeManualUpdate Discovery (?:VerifiedCandidate|NoNewVerifiedCandidate|CheckFailed|FixtureFailure)'}).Count -and $sw.ElapsedMilliseconds -lt 5000){
+                    $null=& $m.Poll;Start-Sleep -Milliseconds 10
+                }
+                if(-not @($script:fixtureDiagnostics|Where-Object {$_ -match 'HomeManualUpdate Discovery (?:VerifiedCandidate|NoNewVerifiedCandidate|CheckFailed|FixtureFailure)'}).Count){
+                    throw 'Actual manual worker did not reach terminal collection.'
+                }
+                $observed=& $m.Status
+                if($case -ceq 'manualcandidate'){
+                    if($observed.Phase -cne 'updating' -or -not (& $m.Poll)){throw 'Exact verified Home offer missing or status changed Poll behavior.'}
+                    $script:fixturePair='c'*64;if(& $m.Status){throw 'Changed pair projected old offer.'}
+                    $script:fixturePair='a'*64;$script:fixtureOwnsRoute=$false;if(& $m.Status){throw 'Lost route projected old offer.'}
+                    $script:fixtureOwnsRoute=$true
+                    $boot.Slot.SourceSha='c'*40;if(& $m.Status){throw 'Changed runtime source projected old offer.'};$boot.Slot.SourceSha='b'*40
+                    & $m.Close;if(& $m.Status){throw 'Closed monitor projected old offer.'}
+                }elseif($observed){throw 'Failed or no-candidate check projected update.'}
+                continue
+            }
             if($case -ceq 'scheduled'){
                 $null=& $m.Poll;$script:fixtureDisposition='Wait';$sw=[Diagnostics.Stopwatch]::StartNew();$offered=$false
                 while(-not $offered -and $sw.ElapsedMilliseconds -lt 5000){$offered=& $m.Poll;Start-Sleep -Milliseconds 10}
@@ -275,6 +320,7 @@ function Save-CafeGitHubHomeUpdateCandidate{
         }finally{if($m){& $m.Close};$lock.Dispose();[IO.File]::Delete($lockPath)}
     }
     'PASS: native asynchronous discovery deadline, single timeout, late result discarded, no overlap/replay or scheduled offer change.'
+    if(-not $RetainedController266Review){'PASS: actual manual worker checking, verified Home offer, no-candidate/failure, monotonic expiry, wrong binding/lost route and closed projection.'}
 }finally{
     Remove-Module FixtureRuntime,CafeManagedGitHubHomeUpdateState -ErrorAction SilentlyContinue
     foreach($leaf in @($select,$bridgeSignIn,$bridgeRuntime,$lockPath)){if([IO.File]::Exists($leaf)){[IO.File]::Delete($leaf)}}
