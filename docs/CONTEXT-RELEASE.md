@@ -376,3 +376,150 @@ existing tag resolution remain mandatory before the first write. No retry
 of draft creation, upload or publication, no automatic cleanup. A failed
 existing draft requires separate exact owner-authorized cleanup and the
 existing protected promotion approval; source fixtures are not publication.
+
+## Core 24.2 exact companion enrollment checkpoint
+
+Core portable Settings opens the managed enrollment handoff, never an installer. A separately authenticated Core 2026.12.24.2 companion is the no-paste first-enrollment route; it reuses exact GitHub proofs and a single setup confirmation. The .24.2 companion passed the disposable Windows No/Yes test and [immutable promotion](https://github.com/fabjoncela/Cs-script/actions/runs/51646621944); neither result enrolls existing physical PCs. Protected promotion may resume only the exact complete draft by release ID with all original approval and proof checks repeated; see [the companion release guide](../launcher/managed/CORE-ENROLLMENT-COMPANION-RELEASE.md).
+
+### Runner 0.7.18 exact candidate evidence (review-only)
+
+The fixed numeric
+retained build/job/artifact acquisition and independent real proof readback
+are documented in [native Runner publisher review](../web-runner/retained-publisher/NATIVE-PUBLISHER-REVIEW.md#exact-original-0718-candidate-read-only-acquisition).
+Actual three-subject verification passed December 28; candidate evidence
+does not authorize release. A separate actual authenticated REST read
+confirmed typed `can_admins_bypass` is available; fixed native read-only
+provider observation now rejects missing/true/untyped values and
+checks exact bot run title/owner review/current main/branch policies.
+Actual protected workflow, independently admitted release orchestrator
+and real owner review still remain separate.
+The current immutable Latest remains 0.7.17; no publication or readiness
+flag changed.
+
+### Runner exact retained hosted route (review source, default off)
+
+The
+[separate dispatcher and protected proof/transaction workflow](../web-runner/retained-publisher/HOSTED-PROTECTED-ROUTE.md)
+uses an owner-only narrow Actions-write dispatch to the exact main bot run,
+real separate reviewer/no-bypass environment, and a distinct Administration/
+Actions-read policy credential. The held exact original 0.7.18 archive and
+three independent proofs passed read-only acquisition; no publication,
+credential activation, Latest switch, installed update or readiness flip is
+claimed. Existing 0.7.17 remains admitted until separate native acceptance.
+
+### Runner 0.7.18 post-publication acceptance route (source-only)
+
+The fixed
+[owner-dispatched disposable acceptance](../web-runner/RELEASE-0.7.18-REVIEW.md#exact-owner-dispatched-post-publication-acceptance-fixture)
+requires actual new immutable public release numeric ID, independently
+verified receipt SHA, exact retained archive/proofs and the same exclusive
+Runner sequence. It reuses the native #511 actual .17-to-.18 and owned/
+foreign/partial/tampered registration acceptance, excludes user PC and
+backend writes, and cannot run before actual publication. PR tests only
+parse/test source and synthetic metadata/refusal; actual acceptance
+and separate backend accepted-version change remain distinct.
+
+### Managed release fixture acceleration (review source)
+
+Home 28.4 and 28.5
+spent 209s and 213s respectively in one sequential disposable fixture step;
+the actual runtime build was only 8s and 7s. The reviewed workflow now runs
+three independent Windows fixture families plus the existing Core-only family
+in parallel, retaining every prior command and selection condition. A strict
+historical `fixtures` aggregate requires all selected shards to succeed;
+`candidate` and Center build-only still wait for it. Exact tagged source,
+attestation, retained artifact, protected promotion, and downstream pilot
+checks are unchanged. The existing Core plan, README build inventory and selected status-only proof readers distinguish exact historical evidence from the closed new shard/aggregate layout; partial, failed or extra shards refuse. No cache, skipped verification, candidate overlap or
+new release is introduced. Actual hosted wall-clock improvement requires
+measurement on this reviewed workflow.
+
+### Managed protected-promotion acceleration (review source)
+
+The Home and
+Core publishers now issue their fixed retained-run/artifact/jobs/inventory
+GETs (and Home's immutable source-ancestry comparison) concurrently in one
+bounded native WinPS 5.1 batch; they still accept only the complete exact
+metadata before any download. Independent cryptographic subject checks run
+concurrently only after exact files are held and checked. Every started read
+joins before subsequent policy/credential checks, and any failed sibling
+fails the entire batch before publication. Fresh policy, destination,
+immutable Latest, own-draft/asset checks, numeric upload and Runtime-before-
+Setup publication remain synchronous and unchanged. Approval environment,
+protected reviewer, dispatch, release identity and no-retry behavior are
+unchanged. The offline actual Home publisher fixture proves simultaneous
+native reads and proofs, rejects failed siblings and invalid command scope,
+and preserves the exact mutation ordering. Local read-only timing with the
+existing verified Home 28.5 subjects is not a hosted promotion.
+
+### Control Center historical proof acquisition acceleration (review source)
+
+The [exact history preparation](../launcher/control-center/INDEPENDENT-PROMOTION-REVIEW.md#parallel-read-only-acquisition-source-review-only)
+uses three disjoint, concurrent read-only archive workers with a closed
+all-success join before existing independent verifier/root and proof checks.
+No protected review or downstream build, cryptographic, enrollment, or
+publication gate is removed. Hosted timing and acceptance remain separate.
+
+### Runner protected-inventory acceleration (review source)
+
+The existing
+[exact retained publisher](../web-runner/retained-publisher/HOSTED-PROTECTED-ROUTE.md#bounded-read-only-release-inventory-acceleration-review-source)
+reads independent numbered metadata pages in bounded groups of four, drains
+and validates every request, and checks closing first-page identity. The
+complete fresh inventory, proof, genuine reviewer, numeric release mutation
+ordering and no-retry fences remain. This source/local fixture work neither
+arms nor publishes Runner 0.7.18; actual hosted publication timing is unknown.
+
+### Exact Core 29.1 native FC comparator admission (review only)
+
+The separate
+owner-dispatched independent startup comparator admits only the verified
+Core 29.1 build `52410265135` from `1e6552b007500252e623d8bafd2402e7745ea643`
+against the exact immutable Core 28.4 public Setup/runtime pair. It checks the
+closed nine-job build inventory, exact retained receipts, public baseline pins
+and existing native proof/Setup gates. All three actual launches per version
+must settle with fresh Backend and ownerless main windows; candidate requires
+at least one bounded exact same-PID pre-main native FC observation. Missing
+or ambiguous evidence cannot establish successful splash acceptance. The
+receipt is review-only, not routine publication, installed state or paired
+acceptance. Historical 28.2/28.3/28.4 comparison lanes remain unchanged.
+
+### Managed tagged-build gate correction (review source)
+
+The first tagged Home
+29.1 build (run 52410265261) passed the strict fixture aggregate, but Actions'
+implicit transitive success check skipped `candidate` because the Core-only
+shard was intentionally skipped. The selected fixture inventory is unchanged.
+All affected downstream conditions explicitly require a non-cancelled run
+and successful direct aggregate/candidate result alongside every original
+lane predicate. This does not admit the prior candidate-less run or change
+protected promotion; a new tagged build must prove actual candidate evidence.
+
+### Runner fixed pre-POST source-change recovery (review source)
+
+The original
+owner dispatcher run 52411996350 refused because reviewed main moved while it
+queued, before its sole POST; no publisher or target mutation occurred. Both
+enable flags were disarmed. A separate exact one-time owner recovery input
+requires that one authenticated failed run, closed job/step and original
+source/log digest, exactly two dispatcher histories, absent target and zero
+publisher history, unchanged candidate receipt/source and genuine existing
+protected policy. No generic failed/uncertain replay, protected bypass or
+publication is introduced. See the protected route review for exact evidence.
+
+### Runner exact empty-draft continuation (review source, still disarmed)
+
+The
+reviewed pre-POST recovery dispatcher 52413777578 succeeded; its genuinely
+owner-approved bot publisher 52413818344 then refused an ambiguous inventory
+at the exact historical native source line after creating the original-source
+tag and pristine draft 501645908 (zero assets). No public .18 exists and .17
+remains immutable Latest. The explicit one-time continuation references only
+that failed child, exact prior/second dispatcher and child run, job, source,
+log and approval evidence, unchanged retained receipt and candidate lineage,
+exact current main and target tag. Contents-read dispatcher treats fixed
+private-draft visibility as incomplete evidence, never authority; the new
+protected child must independently positively admit the exact existing pristine
+numeric draft before first upload and receive a fresh genuine owner review.
+No deletion, recreation, generic replay, alternate credential, or automatic
+publication is introduced. Both production enable flags remain off until
+separate reviewed approval. See the [exact protected continuation review](../web-runner/retained-publisher/HOSTED-PROTECTED-ROUTE.md#exact-empty-draft-continuation-after-observed-protected-refusal-review-source) for exact scope.
