@@ -175,3 +175,36 @@ refusal, closed response schema/nonce/scope/expiry rejection and strict
 existing-only handoff behavior. No live backend GET or owner native admission
 was attempted by the fixture. No release, hosted attestation, installed-state
 change or claim of deployment readiness.
+## Separate exact hosted build-only path
+
+The proposed `.github/workflows/cafe-starter-preservation-native-observer-build.yml`
+uses the same fixed hosted owner/main/attempt-1 dispatch and independent
+attestation policy as the previous native owner read-only observer, not a
+release, deployment or maintenance route. It requires an explicitly reviewed
+exact main commit and `BUILD-STARTER-PREFLIGHT-NO-PUBLISH`. Ordinary PRs parse
+source and verify the non-dispatch acquisition/build/retention refusals; they
+cannot retain a build artifact.
+
+`native/Prepare-NativeStarterObserverBuild.ps1` obtains actual provider metadata
+and exact closed archived bytes for the original Controller26.6 (run
+51978252869/artifact17924325385) and Starter23.3 (run51301180534/artifact17648364868)
+build-only subjects, with historical skipped publication jobs. Missing/expired
+artifact, changed source/tag/run, unexpected inventory or hash stops; there is
+no local/synthetic backup substitution. Separately read exact immutable Home29.3
+release/tag/assets and the existing fixed public trusted gh/root. The build
+script holds exact inputs, independently verifies historical Controller and
+Starter manifest/ZIP provenance with the existing verifier and verifies current
+immutable Home runtime using the existing runtime checker. Reuse the actual
+native disposable Starter DPAPI/local evidence and closed native observer
+fixture; the latter retains the exact tested EXE only under the same guarded
+hosted build-only dispatch, not a separate unreviewed compilation.
+
+The candidate attestation covers only that one EXE; independently verify its
+exact workflow/main/source/runner trust and exact closed EXE/proof output before
+retaining a build-only two-leaf artifact. No owner operation is run in the
+workflow, including no `--verify-starter-preservation` invocation, and no
+publication, install, consent state, authority, pairing or Controller update.
+Any future owner observation requires separate independent retained-artifact
+admission and genuine local consent. The build-only artifact is not permission
+to run Stage or alter Starter state. No hosted build or owner acceptance is
+claimed by this source review.
