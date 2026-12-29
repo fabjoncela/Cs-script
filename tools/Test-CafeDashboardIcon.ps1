@@ -1,6 +1,15 @@
 # Native WinPS 5.1 disposable form; no real Cafe or shell settings changed.
 #Requires -Version 5.1
 $ErrorActionPreference='Stop'
+# The hosted workflow runs the timing fixture first in the same WinPS process,
+# which loads an older bootstrap type. Re-run this exact fixture in a fresh
+# native process so it can compile the entire current bootstrap unmodified.
+if('CafeLauncherUpdateBackgroundWorker' -as [type]){
+    $native=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    & $native -NoLogo -NoProfile -File $PSCommandPath
+    if($LASTEXITCODE -ne 0){throw 'Isolated native taskbar fixture failed'}
+    return
+}
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 $root=Split-Path -Parent $PSScriptRoot
