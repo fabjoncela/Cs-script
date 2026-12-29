@@ -14240,7 +14240,7 @@ New-Tile "FACEIT Anti-Cheat" 2 {
 New-Tile "FACEIT Matchmaking" 3 { Start-FaceitWebsiteForSelectedProfile }
 New-Tile "Spotify" 4 { Open-Spotify }
 New-Tile "Logitech G HUB" 5 { Open-GHub }
-Complete-CafeTimingOperation -Id $script:DashboardActionTilesTimingId -Outcome 'Success'
+Complete-CafeTimingOperation -Id $script:DashboardActionTilesTimingId -Outcome 'Success';$script:DashboardActionTilesTimingId=0
 }.GetNewClosure()
 
 $script:DashboardProfileCardsTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Profile card creation' -Group Startup
@@ -14302,8 +14302,8 @@ New-Tile "Detect PC" 15 { Show-PCDiagnostics }
 New-Tile "Check for Updates" 16 { Check-CafeLauncherUpdates -Manual -Window $form }
 New-Tile "Exit" 17 { $form.Close() }
 New-Tile "Startup & API Timings" 19 { Show-CafeStartupApiTimings }
-Complete-CafeTimingOperation -Id $script:DashboardToolsTilesTimingId -Outcome 'Success'
-$script:DashboardDpiControlsTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Manual DPI controls' -Group Startup
+Complete-CafeTimingOperation -Id $script:DashboardToolsTilesTimingId -Outcome 'Success';$script:DashboardToolsTilesTimingId=0
+$script:DashboardDpiControlsTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Manual DPI controls' -Group Later
 $manualDpiPanel=New-Object System.Windows.Forms.Panel
 $manualDpiPanel.Size=New-Object System.Drawing.Size(198,58)
 $manualDpiPanel.Margin=New-Object System.Windows.Forms.Padding(3)
@@ -14358,7 +14358,7 @@ $script:ManualDpiInput.Add_KeyDown({
     }
 })
 $script:ToolsFlow.Controls.Add($manualDpiPanel)
-Complete-CafeTimingOperation -Id $script:DashboardDpiControlsTimingId -Outcome 'Success'
+Complete-CafeTimingOperation -Id $script:DashboardDpiControlsTimingId -Outcome 'Success';$script:DashboardDpiControlsTimingId=0
 }.GetNewClosure()
 # New-Tile "Set DPI 800 (Onboard)" 19
 
@@ -14389,7 +14389,7 @@ $tabs.Add_SelectedIndexChanged({
         if($script:DashboardDpiControlsTimingId){Complete-CafeTimingOperation -Id $script:DashboardDpiControlsTimingId -Outcome 'Failed';$script:DashboardDpiControlsTimingId=0}
         if($toolsGrid -and -not $toolsGrid.IsDisposed){$utilities.Controls.Remove($toolsGrid);$toolsGrid.Dispose()}
         $script:ToolsFlow=$null;$script:ToolsPageInitialized=$false
-        if(-not $script:ToolsPagePlaceholder -or $script:ToolsPagePlaceholder.IsDisposed){$script:ToolsPagePlaceholder=New-CafeLabel -Text 'Tools could not load. Switch tabs and retry.' -FontSize 10;$script:ToolsPagePlaceholder.Dock='Fill';$utilities.Controls.Add($script:ToolsPagePlaceholder)}else{$script:ToolsPagePlaceholder.Text='Tools could not load. Switch tabs and retry.'}
+        if(-not $script:ToolsPagePlaceholder -or $script:ToolsPagePlaceholder.IsDisposed){$script:ToolsPagePlaceholder=New-CafeLabel -Text 'Tools could not load. Switch tabs and retry.' -FontSize 10;$script:ToolsPagePlaceholder.Dock='Fill'}else{$script:ToolsPagePlaceholder.Text='Tools could not load. Switch tabs and retry.'};if(-not [object]::ReferenceEquals($script:ToolsPagePlaceholder.Parent,$utilities)){$utilities.Controls.Add($script:ToolsPagePlaceholder)}
         Write-Log ('Tools and applications could not load: '+$_.Exception.Message) 'ERROR'
     }
 }.GetNewClosure())
