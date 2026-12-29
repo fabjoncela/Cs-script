@@ -17,6 +17,11 @@ on:
         required: false
         type: string
         default: ''
+      draft_read_failed_run:
+        description: Fixed reviewed pre-POST draft-read refusal 52417855621 only; requires original continuation run
+        required: false
+        type: string
+        default: ''
 permissions:
   contents: read
 concurrency:
@@ -42,4 +47,5 @@ jobs:
           CAFE_RUNNER_DISPATCH_RECEIPT: ${{ inputs.receipt_sha256 }}
           CAFE_RUNNER_RECOVERY_FAILED_RUN: ${{ inputs.recovery_failed_run }}
           CAFE_RUNNER_CONTINUATION_FAILED_PUBLISH_RUN: ${{ inputs.continuation_failed_publish_run }}
+          CAFE_RUNNER_DRAFT_READ_FAILED_RUN: ${{ inputs.draft_read_failed_run }}
         run: python3 -B tools/cafe_runner_protected_dispatch.py

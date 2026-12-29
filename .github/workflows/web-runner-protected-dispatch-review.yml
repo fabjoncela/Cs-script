@@ -10,6 +10,9 @@ on:
       - '.github/workflows/web-runner-provider-read-diagnostic.yml'
       - 'tools/cafe_runner_dispatch_read_diagnostic.py'
       - 'tools/test_cafe_runner_dispatch_read_diagnostic.py'
+      - '.github/workflows/web-runner-draft-visibility-preflight.yml'
+      - 'tools/cafe_runner_draft_visibility_preflight.py'
+      - 'tools/test_cafe_runner_draft_visibility_preflight.py'
       - 'tools/cafe_runner_hosted_materialize.py'
       - 'tools/test_cafe_runner_protected_dispatch.py'
       - 'tools/cafe_runner_published_acceptance_receipt.py'
@@ -31,6 +34,7 @@ jobs:
       - run: |
           python3 -B -m unittest discover -s tools -p test_cafe_runner_protected_dispatch.py
           python3 -B -m unittest discover -s tools -p test_cafe_runner_dispatch_read_diagnostic.py
+          python3 -B -m unittest discover -s tools -p test_cafe_runner_draft_visibility_preflight.py
           python3 -B -m unittest discover -s tools -p test_cafe_runner_published_acceptance_receipt.py
   held-proof-path-fixtures:
     runs-on: windows-2025

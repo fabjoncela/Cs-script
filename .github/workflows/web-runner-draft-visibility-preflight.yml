@@ -1,0 +1,36 @@
+name: Preflight exact Runner draft visibility (read-only)
+on:
+  workflow_dispatch:
+    inputs:
+      expected_source:
+        description: Exact reviewed current main source SHA
+        required: true
+        type: string
+      confirm:
+        description: Type preflight-runner-52417855621-read-only
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: cafe-runner-018-draft-visibility-preflight
+  cancel-in-progress: false
+jobs:
+  preflight:
+    if: github.repository == 'fabjoncela/Cs-script' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.actor == 'fabjoncela' && github.actor_id == '99296979' && github.triggering_actor == 'fabjoncela' && github.run_attempt == 1 && inputs.expected_source == github.sha && inputs.confirm == 'preflight-runner-52417855621-read-only'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify exact historic dispatcher guards without dispatch or release authority
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CAFE_RUNNER_PREFLIGHT_SOURCE: ${{ inputs.expected_source }}
+          CAFE_RUNNER_PREFLIGHT_CONFIRM: ${{ inputs.confirm }}
+        run: python3 -B tools/cafe_runner_draft_visibility_preflight.py
