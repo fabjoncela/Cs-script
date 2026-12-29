@@ -511,7 +511,7 @@ function Confirm-LocalProfileApply {
         [ValidateSet('apply','edit')][string]$Action='apply')
     if($Source -in @('Backend','GitHubMirror')){return $true}
     if($Action -eq 'apply'){
-        Write-Log "Blocked $ProfileName: fresh backend/mirror required ($Source)." 'WARN'
+        Write-Log "Blocked profile action for $ProfileName; fresh backend/mirror required ($Source)." 'WARN'
         return $false
     }
     if($Source -notin @('LocalPending','LocalFallback')){return $false}
