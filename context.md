@@ -598,3 +598,19 @@ publication is introduced. See the protected route review for exact evidence.
 - Ordinary Home Control Center route (disarmed review): current shared Settings/tray entry pins legacy `.19`, so separate `.28.3` canonical and status holders do not affect those normal buttons. Preserve literal `.28.3` proof anchor and old `.19` fallback. New prospective exact Home-only managed dual transform keeps raw portable/Agent bytes unchanged and can switch both ordinary entrypoints once a distinct durable holder is independently attested and genuinely owner-admitted. See [ordinary durable launch review](launcher/control-center/DURABLE-STATUS-ORDINARY-LAUNCH-REVIEW.md); synthetic source plan fixtures are not release/admission proof.
 
 **Durable installed-status holder (source review only):** A distinct holder verifies its own future independently attested subject, the exact native host/manifest and canonical .28.3 companion, and renders the current accepted installed-version receipt across Home updates. Unknown/stale diagnostics are bounded and redacted; missing dependency proof after self verification shows a safe Unknown view. The separate [owner-dispatched retained holder build](launcher/control-center/DURABLE-STATUS-HOLDER-REVIEW.md#separate-hosted-holder-build-only-route-review-source) requires an actual independently reviewed native run/artifact/plan and real proof before generating or attesting holder source; no release, activation, package wiring or installed migration. The existing canonical and fallback paths remain unchanged.
+
+**Runner exact empty-draft continuation (review source, still disarmed):** The
+reviewed pre-POST recovery dispatcher 52413777578 succeeded; its genuinely
+owner-approved bot publisher 52413818344 then refused an ambiguous inventory
+at the exact historical native source line after creating the original-source
+tag and pristine draft 501645908 (zero assets). No public .18 exists and .17
+remains immutable Latest. The explicit one-time continuation references only
+that failed child, exact prior/second dispatcher and child run, job, source,
+log and approval evidence, unchanged retained receipt and candidate lineage,
+exact current main and target tag. Contents-read dispatcher treats fixed
+private-draft visibility as incomplete evidence, never authority; the new
+protected child must independently positively admit the exact existing pristine
+numeric draft before first upload and receive a fresh genuine owner review.
+No deletion, recreation, generic replay, alternate credential, or automatic
+publication is introduced. Both production enable flags remain off until
+separate reviewed approval. See the protected route review for exact scope.
