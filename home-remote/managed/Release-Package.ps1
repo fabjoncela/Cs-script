@@ -613,6 +613,21 @@ try {
         $version=Read-LauncherIdentity $payload['cafe.bat'] $null
         if($version -cne $CorePackageVersion){throw 'The Core package did not get the intended version.'}
     }
+    if($attestation -and -not $CoreOnly){
+        # Exact reviewed public holder artifact identity, not local admission
+        # authority. The generated route must separately see the exact admitted
+        # status-only shortcut in the actual user's profile or use legacy .19.
+        $durablePolicy='{"schema":1,"status":"IndependentHolderAdmitted","holderSha256":"fd156646cc4a6ccdf9da7b035fc09d390bcfa4b37720e89ba7750c4f12290914","holderBytes":64087,"holderSource":"c4954054a9a7faa28c5ea3e59f1b5911a585e16e","proofSha256":"0d8b968ca009886f8c45c3c160883379ca578be792308e357d881e44cb3c5633","proofBytes":11221}'
+        $durableDir=Join-Path $source 'launcher\control-center'
+        $durableModule=Import-Module (Join-Path $durableDir 'CafeCenterDurableStatusLaunchTransformReview.psm1') -Force -PassThru
+        try{
+            $durableTemplate=$script:ReleaseEncoding.GetString((Read-BoundedBytes (Join-Path $durableDir 'CafeCenterDurableStatusLaunchReview.Template.ps1') 24KB))
+            $durable=& $durableModule {param($b,$a,$policy,$template) Add-CafeCenterDurableRouteTransformationReview $b $a $policy $template} $payload['cafe.bat'] $payload['HomeRemote.ps1'] $durablePolicy $durableTemplate
+            if(-not $durable.Applied){throw 'Exact reviewed Home durable status route required.'}
+            $payload['cafe.bat']=$durable.Bat;$payload['HomeRemote.ps1']=$durable.Agent
+            $null=Read-LauncherIdentity $payload['cafe.bat'] $payload['HomeRemote.ps1']
+        }finally{Remove-Module $durableModule}
+    }
     if($attestation){
         $payload['cafe.bat']=Add-AttestedManagedFcSplash $payload['cafe.bat'] $source
         $payload['cafe.bat']=Add-AttestedStartupProfileWorker $payload['cafe.bat'] $source -CoreStageProbe:$CoreOnly

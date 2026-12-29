@@ -54,6 +54,23 @@ try{
     $hp=Join-Path $slot 'CafeControlCenterDurableStatusHolder.ps1';$pp=Join-Path $proofSlot 'durable-holder-proof.jsonl'
     foreach($n in @('CafeControlCenter.ps1','control-center-proof.jsonl','CafeControlCenterDurableInstalledProof.exe','durable-installed.review.json','durable-host-proof.jsonl')){$f=Join-Path $slot $n;[IO.File]::WriteAllBytes($f,[byte[]]@(1));$files.Add($f)}
     [IO.File]::WriteAllBytes($hp,$holderBytes);$files.Add($hp);[IO.File]::WriteAllBytes($pp,$proofBytes);$files.Add($pp)
+    $programs=Join-Path $root 'Programs';[void][IO.Directory]::CreateDirectory($programs);$dirs.Add($programs)
+    $link=Join-Path $programs 'Cafe Control Center - Durable verified status.lnk';$files.Add($link)
+    if(Open-CafeCenterDurableAdmissionLinkReview $programs $root $p){throw 'Partial stage without separate admission link accepted.'}
+    $exe=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+    $exactArgs=New-CafeCenterDurableAdmissionArgumentsReview $p
+    $shell=New-Object -ComObject WScript.Shell
+    try{
+        foreach($change in 'Description','Arguments','WorkingDirectory','TargetPath','WindowStyle','Exact'){
+            $l=$shell.CreateShortcut($link)
+            try{$l.TargetPath=if($change -ceq 'TargetPath'){Join-Path ([Environment]::SystemDirectory) 'cmd.exe'}else{$exe};$l.Arguments=if($change -ceq 'Arguments'){$exactArgs+'x'}else{$exactArgs};$l.WorkingDirectory=if($change -ceq 'WorkingDirectory'){$root}else{$slot};$l.Description=if($change -ceq 'Description'){'Cafe Control Center (verified installed status only)'}else{'Cafe Control Center (verified)'};$l.WindowStyle=if($change -ceq 'WindowStyle'){3}else{1};$l.Hotkey='';$l.Save()}finally{[void][Runtime.InteropServices.Marshal]::ReleaseComObject($l)}
+            $held=Open-CafeCenterDurableAdmissionLinkReview $programs $root $p
+            if($change -ceq 'Exact'){
+                if(-not $held){throw 'Exact separate inert admission shortcut refused.'}
+                try{Reject {$f=[IO.FileStream]::new($link,'Open','Write','Read');$f.Dispose()} 'mutate held separate admission link'}finally{$held.Dispose()}
+            }elseif($held){$held.Dispose();throw ('Mismatched separate admission shortcut accepted: '+$change)}
+        }
+    }finally{[void][Runtime.InteropServices.Marshal]::ReleaseComObject($shell)}
     $plan=New-CafeCenterDurableLaunchPlanReview $root $p
     try{
         if($plan.Directory -cne $slot -or $plan.Holder.Name -cne $hp -or $plan.Proof.Name -cne $pp){throw 'Exact holder route coordinates differ.'}
@@ -67,5 +84,5 @@ try{
     $extra=Join-Path $slot 'extra';[IO.File]::WriteAllBytes($extra,[byte[]]@(1));$files.Add($extra)
     Reject {New-CafeCenterDurableLaunchPlanReview $root $p} 'unexpected holder slot member'
     [IO.File]::Delete($extra)
-    'PASS: disarmed no-op, exact managed Home dual transform/Agent pin, retained old fallback, strict held holder route and child contract, tampering refusal. No child or owner invocation.'
+    'PASS: disarmed no-op, exact managed Home dual transform/Agent pin, retained old fallback, strict held separate admission link and holder route/child contract, tampering refusal. No child or owner invocation.'
 }finally{foreach($f in $files){if([IO.File]::Exists($f)){[IO.File]::Delete($f)}};for($i=$dirs.Count-1;$i -ge 0;$i--){if([IO.Directory]::Exists($dirs[$i])){[IO.Directory]::Delete($dirs[$i],$false)}}}

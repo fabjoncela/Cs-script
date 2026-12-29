@@ -25,9 +25,9 @@ function Add-DurableRouteBlock([string]$Text,[string]$Newline,[string]$Helper){
     return $Text.Replace($anchor,($block+$anchor+'if(Open-CafeCenterDurableStatusHolderReview){return}'+$Newline))
 }
 function Add-CafeCenterDurableRouteTransformationReview([byte[]]$Bat,[byte[]]$Agent,[string]$PolicyJson,[string]$Template){
-    # Review-only: build inputs, never owner state. Future reviewed Home
-    # release composition integrates this *only* after a genuine independent
-    # host+holder acceptance. The inactive policy returns exact raw bytes.
+    # Build inputs, never local owner state. Attested Home composition binds
+    # the reviewed public artifact policy; the actual runtime separately
+    # requires an exact existing inert admission shortcut. Disabled is no-op.
     $policy=Get-DurableRoutePolicy $PolicyJson
     if(-not $policy){return [pscustomobject]@{Bat=$Bat;Agent=$Agent;Applied=$false}}
     if($Template.Length -gt 24KB -or [regex]::Matches($Template,'__ADMITTED_HOLDER_POLICY_JSON__').Count -ne 1 -or -not $Template.Contains('function Open-CafeCenterDurableStatusHolderReview')){throw 'Exact reviewed route template required.'}

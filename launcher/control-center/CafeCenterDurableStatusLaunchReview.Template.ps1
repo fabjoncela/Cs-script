@@ -52,6 +52,35 @@ function Test-CafeCenterDurableLaunchHomeModeReview([string]$Local){
         return ($mode -is [pscustomobject] -and $mode.Environment -is [string] -and $mode.Environment -ceq 'HomePC')
     }catch{return $false}finally{if($f){$f.Dispose()}}
 }
+function New-CafeCenterDurableAdmissionArgumentsReview($Policy){
+    if(-not(Test-CafeCenterDurableLaunchPolicyReview $Policy)){throw 'Exact holder policy unavailable.'}
+    $body='try{$d=''D'';$p=[Environment]::GetFolderPath(''LocalApplicationData'')+''\CafeLauncher\ControlCenter\DurableStatusHolder\''+$d+''\CafeControlCenterDurableStatusHolder.ps1'';for($a=$p;$a;$a=[IO.Path]::GetDirectoryName($a)){if([IO.File]::GetAttributes($a)-band 1024){exit 3}};$f=[IO.File]::OpenRead($p);try{if($f.Length-ne __HOLDER_LENGTH__){exit 3};$b=([IO.BinaryReader]::new($f)).ReadBytes(__HOLDER_LENGTH__);$s=[Security.Cryptography.SHA256]::Create();try{$v=[BitConverter]::ToString($s.ComputeHash($b)).Replace(''-'','''')}finally{$s.Dispose()};if($v-ine $d){exit 3};&([scriptblock]::Create([Text.UTF8Encoding]::new($false,$true).GetString($b))) -VerifiedHolderEntryPath $p -VerifiedHolderDigest $d -VerifiedHolderBytes __HOLDER_LENGTH__ -VerifiedHolderBuildSource ''S'' -VerifiedHolderProofSha256 ''H'' -VerifiedHolderProofBytes __PROOF_LENGTH__}finally{$f.Dispose()}}catch{exit 3}'
+    $body=$body.Replace("'D'","'$($Policy.holderSha256)'").Replace("'S'","'$($Policy.holderSource)'").Replace("'H'","'$($Policy.proofSha256)'").Replace('__HOLDER_LENGTH__',[string]$Policy.holderBytes).Replace('__PROOF_LENGTH__',[string]$Policy.proofBytes)
+    $args='-NoP -STA -W Hidden -C "'+$body+'"'
+    $tok=$null;$err=$null;[void][Management.Automation.Language.Parser]::ParseInput($body,[ref]$tok,[ref]$err)
+    if($err.Count -or $args.Length -gt 1023){throw 'Exact durable holder admission link arguments differ.'}
+    return $args
+}
+function Open-CafeCenterDurableAdmissionLinkReview([string]$Programs,[string]$Local,$Policy){
+    # Inert structural admission artifact only: never an operational consent
+    # receipt. The independent holder still verifies all current installed data.
+    $f=$null;$shell=$null;$lnk=$null
+    try{
+        Assert-CafeCenterDurableLaunchPathReview $Programs $true
+        $path=Join-Path $Programs 'Cafe Control Center - Durable verified status.lnk'
+        Assert-CafeCenterDurableLaunchPathReview $path $false
+        $f=[IO.FileStream]::new($path,'Open','Read','Read')
+        if($f.Length -lt 1 -or $f.Length -gt 64KB){throw 'Exact separate admission link unavailable.'}
+        $exe=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+        $slot=Join-Path $Local ('CafeLauncher\ControlCenter\DurableStatusHolder\'+$Policy.holderSha256)
+        Assert-CafeCenterDurableLaunchPathReview $slot $true
+        $expected=New-CafeCenterDurableAdmissionArgumentsReview $Policy
+        $shell=New-Object -ComObject WScript.Shell;$lnk=$shell.CreateShortcut($path)
+        if($lnk.TargetPath -ine $exe -or $lnk.Arguments -cne $expected -or $lnk.WorkingDirectory -ine $slot -or $lnk.Description -cne 'Cafe Control Center (verified)' -or $lnk.WindowStyle -ne 1 -or $lnk.Hotkey){throw 'Exact separate admission link metadata differs.'}
+        Assert-CafeCenterDurableLaunchPathReview $path $false
+        $held=$f;$f=$null;return ,$held
+    }catch{return $null}finally{if($f){$f.Dispose()};if($lnk){[void][Runtime.InteropServices.Marshal]::ReleaseComObject($lnk)};if($shell){[void][Runtime.InteropServices.Marshal]::ReleaseComObject($shell)}}
+}
 function New-CafeCenterDurableLaunchPlanReview([string]$Local,$Policy){
     # Only the normal wrapper supplies actual OS LocalApplicationData and its
     # fixed policy. This private helper is also used by inert source fixtures.
@@ -100,7 +129,7 @@ try{
 }
 function Open-CafeCenterDurableStatusHolderReview {
     # No operation actions are passed into the status-only holder.
-    $plan=$null
+    $plan=$null;$admission=$null
     try{
         $policy=Get-CafeCenterDurableLaunchPolicyReview
         if(-not (Test-CafeCenterDurableLaunchPolicyReview $policy) -or -not [Environment]::UserInteractive -or
@@ -110,6 +139,10 @@ function Open-CafeCenterDurableStatusHolderReview {
         $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
         $profile=[Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile)
         if(-not $profile -or -not $local.StartsWith(($profile+'\'),[StringComparison]::OrdinalIgnoreCase) -or -not (Test-CafeCenterDurableLaunchHomeModeReview $local)){return $false}
+        $startMenu=[Environment]::GetFolderPath([Environment+SpecialFolder]::Programs)
+        if(-not $startMenu -or -not $startMenu.StartsWith(($profile+'\'),[StringComparison]::OrdinalIgnoreCase)){return $false}
+        $admission=Open-CafeCenterDurableAdmissionLinkReview $startMenu $local $policy
+        if(-not $admission){return $false}
         $plan=New-CafeCenterDurableLaunchPlanReview $local $policy
         if(-not $plan){return $false}
         $ps=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe';Assert-CafeCenterDurableLaunchPathReview $ps $false
@@ -122,5 +155,5 @@ function Open-CafeCenterDurableStatusHolderReview {
         $child=[Diagnostics.Process]::Start($start)
         if(-not $child){return $false}
         $child.Dispose();return $true # launch initiated, not a verified receipt or health claim
-    }catch{return $false}finally{if($plan){$plan.Proof.Dispose();$plan.Holder.Dispose()}}
+    }catch{return $false}finally{if($plan){$plan.Proof.Dispose();$plan.Holder.Dispose()};if($admission){$admission.Dispose()}}
 }
