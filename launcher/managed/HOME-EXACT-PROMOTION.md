@@ -8,3 +8,23 @@ This route publishes the exact Home runtime retained by a completed **build-only
 4. Verify the immutable release and exact asset digests on GitHub. Check the paired PC separately for selection and a fresh check-in. An expired artifact needs new evidence and an exact new approval, not a silent rebuild. If a draft is left by a failed run, inspect it locally before taking any further publication action; this job never overwrites an existing draft or release.
 
 An exact, one-use, locally approved Home rollback trial is a separate procedure. It refuses a genuine, independently verified candidate only on the approved PC; it is not justification to publish broken bits. Do not arm a normal future rollout candidate for forced refusal.
+
+## Serial read reliability checkpoint
+
+The genuine Home 29.2 protected promotion run `52415110380` was approved but
+stopped in `CafePromotionParallelReads.psm1` before any target release/draft
+was created. The generic batch error does not establish which read failed.
+Local exact retained metadata and proof batches both passed; do not infer a
+provider/cache cause. Home restores its previous known serial metadata and
+both attestation checks, with fixed read-stage labels. Core's independent
+parallel route is unchanged. No check, candidate receipt, exact provenance,
+held-file boundary, immutable policy or write ordering changes. No retry of
+an uncertain mutation, and no automatic dispatch after a failed run. A
+separately authorized fresh protected workflow can use the same exact retained
+receipt only after the target remains absent and original evidence still
+verifies; genuine owner review remains mandatory.
+
+Follow-up: reproduce the parallel helper failure in a genuine hosted, read-only
+cold/warm metadata and attestation review (no publication), record the exact
+failing fixed stage safely, and only re-enable Home parallelism after proof
+of reliability. It is not a dependency of this serial recovery.
