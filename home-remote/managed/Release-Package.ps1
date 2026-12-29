@@ -320,7 +320,7 @@ function Add-AttestedCoreLazyToolsTab {
     $a=Get-ExactToolsRegion '$script:DashboardActionTilesTimingId=Start-CafeTimingOperation -Type ''Local'' -Name ''Dashboard action tiles'' -Group Later' 'Complete-CafeTimingOperation -Id $script:DashboardActionTilesTimingId -Outcome ''Success'''
     $t=Get-ExactToolsRegion '$script:DashboardToolsTilesTimingId=Start-CafeTimingOperation -Type ''Local'' -Name ''Tools & Apps tiles'' -Group Later' 'Complete-CafeTimingOperation -Id $script:DashboardDpiControlsTimingId -Outcome ''Success'''
     if([regex]::Matches($a,'(?m)^New-Tile ').Count -ne 7 -or [regex]::Matches($t,'(?m)^New-Tile ').Count -ne 6){throw 'Unexpected Core Tools action inventory.'}
-    $attach='$utilities.Controls.Add($toolsGrid)'+$nl
+    $attach='$utilities.Controls.Add($toolsGrid)'
     $header='$toolsGrid.Controls.Add((New-CafeLabel -Text ''TOOLS & APPLICATIONS   |   Separate from profiles'' -FontSize 13 -Strong),0,0)'
     if([regex]::Matches($g,[regex]::Escape($attach)).Count -ne 1 -or [regex]::Matches($g,[regex]::Escape($header)).Count -ne 1){throw 'Unexpected Core Tools attachment or heading.'}
     $grid=$g.Replace($attach,'').Replace($header,$header.Replace('New-CafeLabel','New-CafeCoreToolsLabel'))
