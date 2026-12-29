@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 param([Parameter(Mandatory)][string]$ControllerProof)
 # Source/bundle fixture only. Never run the actual owner operation.
 Set-StrictMode -Version Latest
@@ -7,6 +7,26 @@ $repo=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../..'))
 $native=Join-Path $PSScriptRoot 'NativeStarterPreservationObserver.cs'
 $rows=[regex]::Matches([IO.File]::ReadAllText($native),'new \[\] \{"([a-zA-Z0-9._/-]+)", "([0-9]+)", "([a-f0-9]{64})"\}')
 if($rows.Count -ne 21){throw 'Closed observer resource set missing.'}
+# Execute the exact adapter's pure control sequence only, never its script
+# top-level operation or actual owner UI/network. Check owner prompt ordering.
+$adapter=Join-Path $PSScriptRoot 'NativeStarterPreservationAdapter.ps1';$tokens=$null;$errors=$null
+$ast=[Management.Automation.Language.Parser]::ParseFile($adapter,[ref]$tokens,[ref]$errors)
+if($errors.Count){throw 'Adapter parse failed.'}
+$fn=@($ast.FindAll({param($a) $a -is [Management.Automation.Language.FunctionDefinitionAst] -and $a.Name -ceq 'Invoke-StarterPreservationObservationSequence'},$false))
+if($fn.Count -ne 1){throw 'Exact adapter control sequence missing.'}
+. ([scriptblock]::Create($fn[0].Extent.Text))
+function Assert-Sequence($First,$Final,$Approve,[string]$Status,[string]$Order){
+    $seen=[Collections.Generic.List[string]]::new()
+    $observe={param($b,$read) if($read){$seen.Add('final');return $Final};$seen.Add('local');return $First}.GetNewClosure()
+    $confirm={$seen.Add('consent');return $Approve}.GetNewClosure()
+    $actual=Invoke-StarterPreservationObservationSequence 'disposable fixture' $observe $confirm
+    if($actual -cne $Status -or ($seen -join ',') -cne $Order){throw 'Adapter consent/order category mismatch.'}
+}
+Assert-Sequence 'LocalNativeEvidenceVerifiedNoAuthority' 'StarterPreservationPreflightOnly' $true 'StarterPreservationPreflightOnly' 'local,consent,final'
+Assert-Sequence 'LocalNativeEvidenceVerifiedNoAuthority' 'StarterPreservationPreflightOnly' $false 'StarterPreservationDeferredNoAuthority' 'local,consent'
+Assert-Sequence 'NativeEvidenceUnavailableNoAuthority' 'StarterPreservationPreflightOnly' $true 'StarterPreservationDeferredNoAuthority' 'local'
+Assert-Sequence 'LocalNativeEvidenceVerifiedNoAuthority' 'NativeEvidenceUnavailableNoAuthority' $true 'StarterPreservationDeferredNoAuthority' 'local,consent,final'
+Assert-Sequence 'LocalNativeEvidenceVerifiedNoAuthority' 'StarterPreservationPreflightOnly' 'yes' 'StarterPreservationDeferredNoAuthority' 'local,consent'
 $resources=@();$leases=[Collections.Generic.List[IO.FileStream]]::new();$temp=Join-Path ([IO.Path]::GetTempPath()) ('CafeStarterNativeObserverFixture-'+[guid]::NewGuid().ToString('N'));$cleanup=$false
 try{
     [void][IO.Directory]::CreateDirectory($temp)

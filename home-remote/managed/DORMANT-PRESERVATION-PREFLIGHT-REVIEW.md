@@ -168,7 +168,7 @@ Native source fixture `native/Test-NativeStarterPreservationSource.ps1`
 compiles only disposable exact full/missing-proof fixtures from the genuine
 historical public proof and tests closed bundle, forbidden operation names,
 extra args and missing proof. It never runs the real owner operation.
-The disposable PowerShell fixture separately verifies exact old DPAPI/local
+The exact adapter control-sequence fixture verifies no consent on failed local evidence, no final read on decline or non-Boolean consent, and fresh final-category gating without invoking native owner UI. The native preflight also refuses the complete known Center transport recovery marker set and requires zero-byte single-link activity/desktop/handoff locks. The disposable PowerShell fixture separately verifies exact old DPAPI/local
 receipt evidence with current-byte preservation, malformed gate truthiness
 refusal, closed response schema/nonce/scope/expiry rejection and strict
 existing-only handoff behavior. No live backend GET or owner native admission

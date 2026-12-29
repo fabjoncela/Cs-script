@@ -71,8 +71,8 @@ namespace CafeLauncher.CenterNative {
     }
     internal static class NativeStarterPreservationObserver {
         internal static readonly string[][] Rows = {
-            new [] {"home-remote/managed/native/NativeStarterPreservationAdapter.ps1", "7066", "d29985358a1eabd4339eb8152ad2549a240530c99178b1d2dbd057e1e2a09e4b"},
-            new [] {"home-remote/managed/CafeStarterPreservationPreflightReview.psm1", "20124", "1ad32daebd47bcfe4f4d1032d1ae7030e84956669536bf4020ea32e93709e08b"},
+            new [] {"home-remote/managed/native/NativeStarterPreservationAdapter.ps1", "7627", "3679f5bac5ebaaf4aa99fbe7ca89aae115d66ecfd1259481b551f56dc82669cd"},
+            new [] {"home-remote/managed/CafeStarterPreservationPreflightReview.psm1", "21155", "b78d8f65b56cc3373cb528d9ffc6168c1d960ef161c232be4814f3aba7b89d4f"},
             new [] {"home-remote/managed/CafeManagedGitHubHomeSignIn.psm1", "296986", "de010005b5b675c6d97c5e592db27080f4e1a31203464c1591ae116efd107022"},
             new [] {"home-remote/managed/CafeManagedCore.psm1", "25939", "a63567d7d3806f7d860381a56b9db6512dc4695371ca14ae7cdb70f343346c0e"},
             new [] {"home-remote/managed/CafeManagedBootstrapProvision.psm1", "27209", "c4822639eafbafa448d10aa0e630203a829ace5eae8df78fa023339c1413c349"},

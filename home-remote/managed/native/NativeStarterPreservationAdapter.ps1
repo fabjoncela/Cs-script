@@ -3,6 +3,17 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue';$WarningPreference='SilentlyContinue'
 if($args.Count){exit 64}
+function Invoke-StarterPreservationObservationSequence($Boot,[scriptblock]$Observe,[scriptblock]$Confirm){
+    # Internal exact fixed observer wiring only. No caller-supplied argv,
+    # interactive command, mutation or permission is admitted by this helper.
+    $first=& $Observe $Boot $false
+    if($first -isnot [string] -or $first -cne 'LocalNativeEvidenceVerifiedNoAuthority'){return 'StarterPreservationDeferredNoAuthority'}
+    $approved=& $Confirm
+    if($approved -isnot [bool] -or -not $approved){return 'StarterPreservationDeferredNoAuthority'}
+    $final=& $Observe $Boot $true
+    if($final -is [string] -and $final -ceq 'StarterPreservationPreflightOnly'){return $final}
+    return 'StarterPreservationDeferredNoAuthority'
+}
 function Invoke-StarterPreservationObserver {
     $leases=[Collections.Generic.List[IO.FileStream]]::new();$boot=$null
     try{
@@ -54,14 +65,13 @@ function Invoke-StarterPreservationObserver {
         $boot=Open-CafeCommittedGitHubHomeAtSignIn -PairedUserSid $owner -AuthenticatedControllerSha256 $controller -InspectOnly -ExistingHandoffOnly
         if($boot -is [string] -or $boot.Status -cne 'BootRuntimeVerifiedHeld' -or $boot.Slot.Version -cne '2026.12.29.2' -or
            $boot.Slot.SourceSha -cne '26e4c4a9ee930d570d8fe572b03402167e3b5686' -or $boot.Slot.LauncherSha256 -cne $old.LauncherDigest){return 'StarterPreservationDeferredNoAuthority'}
-        $first=& $review {param($b) Invoke-CafeDormantPreservationOwnerPreflight $b} $boot
-        if($first -cne 'LocalNativeEvidenceVerifiedNoAuthority'){return 'StarterPreservationDeferredNoAuthority'}
-        Add-Type -AssemblyName System.Windows.Forms
-        $answer=[Windows.Forms.MessageBox]::Show('Verify the retained unfinished Home Starter and its current private registration without removing, enabling, changing, or updating any component? This is a read-only inspection, not permission to replace the Controller.','Cafe Starter preservation',[Windows.Forms.MessageBoxButtons]::YesNo,[Windows.Forms.MessageBoxIcon]::Question,[Windows.Forms.MessageBoxDefaultButton]::Button2)
-        if($answer -ne [Windows.Forms.DialogResult]::Yes){return 'StarterPreservationDeferredNoAuthority'}
-        $final=& $review {param($b) Invoke-CafeDormantPreservationOwnerPreflight $b -ReadBackend} $boot
-        if($final -ceq 'StarterPreservationPreflightOnly'){return $final}
-        return 'StarterPreservationDeferredNoAuthority'
+        $observe={param($b,[bool]$read) & $review {param($boot,$read) Invoke-CafeDormantPreservationOwnerPreflight $boot -ReadBackend:$read} $b $read}.GetNewClosure()
+        $confirm={
+            Add-Type -AssemblyName System.Windows.Forms
+            $answer=[Windows.Forms.MessageBox]::Show('Verify the retained unfinished Home Starter and its current private registration without removing, enabling, changing, or updating any component? This is a read-only inspection, not permission to replace the Controller.','Cafe Starter preservation',[Windows.Forms.MessageBoxButtons]::YesNo,[Windows.Forms.MessageBoxIcon]::Question,[Windows.Forms.MessageBoxDefaultButton]::Button2)
+            return ($answer -eq [Windows.Forms.DialogResult]::Yes)
+        }
+        return (Invoke-StarterPreservationObservationSequence $boot $observe $confirm)
     }catch{return 'StarterPreservationRefusedNoAuthority'}
     finally{
         if($boot -and $boot -isnot [string]){$boot.Dispose()};foreach($h in $leases){$h.Dispose()}

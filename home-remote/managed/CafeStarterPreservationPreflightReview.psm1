@@ -155,6 +155,24 @@ function Open-CafeDormantPreservationEvidence([string]$Managed,[string]$Remote,$
     }catch{return 'EvidenceUnavailable'}
     finally{if($seed){$seed.Dispose()};foreach($h in $held){$h.Dispose()}}
 }
+function Test-CafeDormantRecoveryMarkersAbsent([string]$Managed){
+    # Match the current Center transport gate's known recovery marker set.
+    # Do not enumerate unknown directories or create any absent guard.
+    try{
+        foreach($g in @('github-core-state.v1','github-home-handoff.pending','github-home-controller-rebind.v2','github-home-controller-rebind.v3','github-home-controller-rebind.v4','github-home-controller-intent.v1','github-home-controller-claim.v1','github-home-controller-helper-migration.v1','desktop-handoff-in-doubt.json','desktop-local-in-doubt.lock')){
+            if(& $script:Core {param($p) Test-CafeManagedExists $p} (Join-Path $Managed $g)){return $false}
+        }
+        return $true
+    }catch{return $false}
+}
+function Get-CafeDormantPreflightResult($Local,[bool]$ReadBackend,[bool]$Fresh){
+    # Closed adapter result dispatch, always read-only and no authority.
+    # No caller boolean can make the disconnected review a live preflight.
+    if(-not $Fresh -or $Local -isnot [string]){return 'NativeEvidenceUnavailableNoAuthority'}
+    if(-not $ReadBackend -and $Local -ceq 'LocalProtectedEvidenceVerifiedNoAuthority'){return 'LocalNativeEvidenceVerifiedNoAuthority'}
+    if($ReadBackend -and $Local -ceq 'LocalAndBackendEvidenceVerifiedNoAuthority'){return 'StarterPreservationPreflightOnly'}
+    return 'NativeEvidenceUnavailableNoAuthority'
+}
 function Invoke-CafeDormantPreservationOwnerPreflight($Boot,[switch]$ReadBackend){
     # Future native adapter seam, not an invocation route. An independently
     # admitted Controller/owner helper must supply the actual live held boot,
@@ -189,17 +207,15 @@ function Invoke-CafeDormantPreservationOwnerPreflight($Boot,[switch]$ReadBackend
         $activity=[IO.FileStream]::new($activityPath,'Open','ReadWrite','None')
         $desktop=[IO.FileStream]::new($desktopPath,'Open','ReadWrite','None')
         $pair=[IO.FileStream]::new($pairPath,'Open','Read','Read')
-        foreach($h in @($Boot.HandoffLock,$activity,$desktop)){if($h -isnot [IO.FileStream] -or -not [CafeBootstrapIdentity]::SingleRegular($h.SafeFileHandle)){return 'NativeFenceUnavailableNoAuthority'}}
+        foreach($h in @($Boot.HandoffLock,$activity,$desktop)){if($h -isnot [IO.FileStream] -or -not [CafeBootstrapIdentity]::SingleRegular($h.SafeFileHandle) -or $h.Length -ne 0){return 'NativeFenceUnavailableNoAuthority'}}
         $pairTag=Get-CafeDormantEvidenceHash $pair 1 16KB
         $migrationContext=& $migration {param($m,$r,$o,$p,$c) Get-CafeStarterMigrationIdentity $m $r $o $p $c} $managed $remote $owner $pairTag $script:Controller
-        $first=$script:First;$core=$script:Core
+        $first=$script:First;$markerCommand=$ExecutionContext.InvokeCommand.GetCommand('Test-CafeDormantRecoveryMarkersAbsent',[Management.Automation.CommandTypes]::Function)
         $fresh={
             try{
                 if(-not (& $first {param($b,$c,$r) Test-CafeStarterSeedAuthority $b $c $r -Dormant} $Boot $context $record)){return $false}
                 if(-not (& $life {param($o) Test-CafeInitialOwnerAgentGates $o} $owner)){return $false}
-                foreach($g in @('github-home-handoff.pending','github-home-controller-rebind.v2','desktop-handoff-in-doubt.json','desktop-local-in-doubt.lock')){
-                    if(& $core {param($p) Test-CafeManagedExists $p} (Join-Path $managed $g)){return $false}
-                }
+                if(-not (& $markerCommand $managed)){return $false}
                 $list=@([Diagnostics.Process]::GetProcessesByName('CafeHomeStartBroker'))
                 try{if($list.Count){return $false}}finally{foreach($p in $list){$p.Dispose()}}
                 $service=New-Object -ComObject Schedule.Service;$service.Connect();$folder=$service.GetFolder('\')
@@ -214,11 +230,7 @@ function Invoke-CafeDormantPreservationOwnerPreflight($Boot,[switch]$ReadBackend
         $expected=if($ReadBackend){'LocalAndBackendEvidenceVerifiedNoAuthority'}else{'LocalProtectedEvidenceVerifiedNoAuthority'}
         if($local -cne $expected -or -not (& $fresh) -or
            (Get-CafeDormantEvidenceHash $pair 1 16KB) -cne $pairTag -or (Get-CafeDormantEvidenceHash $controller 1 32MB) -cne $script:Controller -or $observationClock.ElapsedMilliseconds -gt 10000){return 'NativeEvidenceUnavailableNoAuthority'}
-        # Private owner dashboard has the only current read-only registration
-        # classification. No device-auth read-only endpoint or bound native
-        # response exists. Do not accept an HTML screenshot, caller field or
-        # POST challenge as automatic durable Absent evidence.
-        return 'LocalNativeEvidenceVerifiedBackendBindingUnavailableNoAuthority'
+        return (Get-CafeDormantPreflightResult $local ([bool]$ReadBackend) $true)
     }catch{return 'NativeEvidenceUnavailableNoAuthority'}
     finally{foreach($h in @($pair,$desktop,$activity,$controller)){if($h){$h.Dispose()}}}
 }

@@ -12,6 +12,11 @@ if((& $module {Invoke-CafeDormantPreservationOwnerPreflight $null}) -cne 'Native
 $first=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubStarterFirstEnrollment.psm1') -PassThru -DisableNameChecking
 # Response shape only, no network call or owner credentials.
 & $module {
+    if((Get-CafeDormantPreflightResult 'LocalProtectedEvidenceVerifiedNoAuthority' $false $true) -cne 'LocalNativeEvidenceVerifiedNoAuthority'){throw 'Local adapter category mismatch'}
+    if((Get-CafeDormantPreflightResult 'LocalAndBackendEvidenceVerifiedNoAuthority' $true $true) -cne 'StarterPreservationPreflightOnly'){throw 'Final adapter category mismatch'}
+    foreach($case in @(@('LocalProtectedEvidenceVerifiedNoAuthority',$true,$true),@('LocalAndBackendEvidenceVerifiedNoAuthority',$false,$true),@('LocalAndBackendEvidenceVerifiedNoAuthority',$true,$false),@('BackendObservationUnavailableNoAuthority',$true,$true))){
+        if((Get-CafeDormantPreflightResult $case[0] $case[1] $case[2]) -cne 'NativeEvidenceUnavailableNoAuthority'){throw 'Wrong adapter category admitted'}
+    }
     $n='a'*64;$d='b'*64;$now=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
     $r=[ordered]@{schema=1;kind='starter-registration-observation';registration='Absent';nonce=$n;transitionSha256=$d;observedAt=$now;ttlSeconds=15}
     function TryReply($row,$elapsed){Test-CafeDormantRegistrationReply ([Text.Encoding]::UTF8.GetBytes((ConvertTo-Json $row -Compress))) $n $d $elapsed $now}
@@ -73,6 +78,13 @@ try{
     $accepted=Join-Path $slot 'starter-accepted.v1';$acceptBytes=[IO.File]::ReadAllBytes($accepted)
     try{[IO.File]::WriteAllBytes($accepted,[byte[]]@(1,2,3));Eq (Observe $record {$true}) 'ProtectedEvidenceRefused' 'Malformed protected receipt accepted'}finally{[IO.File]::WriteAllBytes($accepted,$acceptBytes)}
     Eq (Snapshot) $before 'All observations must preserve original fixture bytes'
+    function MarkerCheck {& $module {param($r) Test-CafeDormantRecoveryMarkersAbsent $r} $managed}
+    if(-not (MarkerCheck)){throw 'Empty marker set refused'}
+    foreach($name in @('github-core-state.v1','github-home-handoff.pending','github-home-controller-rebind.v2','github-home-controller-rebind.v3','github-home-controller-rebind.v4','github-home-controller-intent.v1','github-home-controller-claim.v1','github-home-controller-helper-migration.v1','desktop-handoff-in-doubt.json','desktop-local-in-doubt.lock')){
+        $marker=Join-Path $managed $name;[IO.File]::WriteAllBytes($marker,[byte[]]::new(0))
+        try{if(MarkerCheck){throw 'Unresolved recovery marker admitted'}}finally{[IO.File]::Delete($marker)}
+    }
+    if(-not (MarkerCheck)){throw 'Absent markers did not restore observation'}
     # Exercise actual existing-only boot seam on owned disposable paths.
     # Mock only owner/context acquisition; no real task/boot data is present.
     $signIn=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubHomeSignIn.psm1') -PassThru -DisableNameChecking -Force
