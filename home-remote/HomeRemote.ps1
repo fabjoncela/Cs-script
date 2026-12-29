@@ -2600,8 +2600,38 @@ function Get-HomeCafeUpdateBusy($State) {
         $State.LocalSettingsBusy -or $State.LocalCenterBusy -or $State.LocalTrayActivityDepth -or $State.CenterRequest -or
         $State.CenterChecking -or $State.CenterReceipt -or $State.CenterRestart)
 }
+# The optional projection exists only on a newer authenticated controller.
+# Controller V1's Boolean Poll is not a progress API. No log, downloaded
+# directory, AgentStatus file or manual request signal is a phase witness.
+function Get-HomeCafePendingUpdatePhase($Managed,$State) {
+    try{
+        if(-not $Managed -or -not $Managed['GitHubStartupOnly'] -or $Managed.ProcessId -ne $PID -or $State.Quitting -or
+           ($Managed['ParentExitObservation'] -and (Test-HomeObservedParentExit $Managed))){return 'none'}
+        $boot=$Managed.GitHubBoot
+        if(-not $boot -or $boot.Status -cne 'BootRuntimeVerifiedHeld' -or -not $boot.HandoffLock.CanWrite -or
+           -not $boot.PSObject.Properties['IdleUpdateStatus'] -or $boot.IdleUpdateStatus -isnot [scriptblock]){return 'none'}
+        $rows=@(& $boot.IdleUpdateStatus)
+        if($rows.Count -ne 1 -or $rows[0] -isnot [hashtable]){return 'none'}
+        $row=$rows[0];$expected=@('AgeMilliseconds','Controller','Owner','Pair','Phase','ProcessId','Source','Version')
+        if((($row.Keys|Sort-Object) -join ',') -cne ($expected -join ',') -or
+           @('Phase','Owner','Controller','Pair','Version','Source'|Where-Object {$row[$_] -isnot [string]}).Count -or
+           $row.Phase -cnotin @('checking','updating') -or $row.AgeMilliseconds -isnot [long] -or
+           $row.AgeMilliseconds -lt 0 -or $row.AgeMilliseconds -ge 300000 -or $row.ProcessId -isnot [int] -or $row.ProcessId -ne $PID -or
+           $row.Owner -cnotmatch '\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z' -or $row.Owner -cne $boot.Record.owner -or
+           $row.Controller -cnotmatch '\A[a-f0-9]{64}\z' -or $row.Controller -cne $boot.Record.controller -or
+           $boot.Slot.Status -cne 'RetainedProofVerifiedHeld' -or $boot.Slot.Family -cne 'Home' -or
+           $row.Version -cnotmatch '\A\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8}\z' -or
+           $row.Version -cne $Managed.Version -or $row.Version -cne $boot.Slot.Version -or
+           $row.Source -cnotmatch '\A[a-f0-9]{40}\z' -or $row.Source -cne $boot.Slot.SourceSha -or
+           $row.Pair -cnotmatch '\A[a-f0-9]{64}\z' -or (Test-Path -LiteralPath $revokePending) -or
+           $row.Pair -cne (Get-HomeManagedFileDigest $configPath)){return 'none'}
+        return [string]$row.Phase
+    }catch{return 'none'}
+}
 function Get-HomeCafeUpdateMenuGate($Tick,$State,$Record,[long]$Now) {
-    if(-not $Tick['CafeUpdateWitness'] -or $State.Quitting){return 'none'}
+    if($State.Quitting){return 'none'}
+    if($Tick['CafePendingUpdatePhase'] -cin @('checking','updating')){return [string]$Tick.CafePendingUpdatePhase}
+    if(-not $Tick['CafeUpdateWitness']){return 'none'}
     # Settle once for this particular in-memory witness. Later unrelated busy
     # actions or disconnects must not be misrepresented as another update.
     if($Tick['CafeUpdateSettled']){return 'none'}
@@ -2637,7 +2667,11 @@ function Get-HomeCafeUpdateDisplay($Witness,$Record,[long]$Now,[long]$Elapsed,[b
 function Update-HomeCafeUpdateTrayLabel($View,$Tick,$State,$Record,[long]$Now,[string]$OpenAvailability='') {
     if(-not $View['CafeUpdate']){return}
     $display=$null
-    if($Tick['CafeUpdateWitness'] -and $Tick['CafeUpdateClock'] -and -not $State.Quitting){
+    if(-not $State.Quitting -and $Tick['CafePendingUpdatePhase'] -ceq 'checking'){
+        $display=@{Text='Cafe update check in progress';Color='DarkGoldenrod'}
+    }elseif(-not $State.Quitting -and $Tick['CafePendingUpdatePhase'] -ceq 'updating'){
+        $display=@{Text='Cafe update pending; wait to reopen';Color='DarkGoldenrod'}
+    }elseif($Tick['CafeUpdateWitness'] -and $Tick['CafeUpdateClock'] -and -not $State.Quitting){
         $gate=Get-HomeCafeUpdateMenuGate $Tick $State $Record $Now
         $display=Get-HomeCafeUpdateDisplay $Tick.CafeUpdateWitness $Record $Now $Tick.CafeUpdateClock.ElapsedMilliseconds (Get-HomeCafeUpdateBusy $State) $OpenAvailability
         if($gate -ceq 'none' -and $Tick['CafeUpdateSettled'] -and $display -and $display['AwaitingReadiness']){
@@ -2666,6 +2700,7 @@ function Update-HomeRemoteTrayStatus($View,$State,[long]$Started,$Tick,$Managed)
     $updateText=$null
     if($View['CafeUpdate']){
         $Tick.CafeUpdateRecord=$record
+        $Tick.CafePendingUpdatePhase=Get-HomeCafePendingUpdatePhase $Managed $State
         if($text -ceq 'Controller stopped; new actions blocked'){$View.CafeUpdate.Visible=$false}
         else{$updateText=Update-HomeCafeUpdateTrayLabel $View $Tick $State $record $now}
     }
@@ -3304,6 +3339,11 @@ function Get-HomeTrayOpenCafeAvailability($Managed,$State,[bool]$SettingsEnabled
 }
 
 function Set-HomeTrayOpenCafeMenuItem($Item,[string]$Availability,[string]$UpdateGate) {
+    if($UpdateGate -ceq 'checking'){
+        $Item.Enabled=$false
+        $Item.Text='Open Cafe (checking for update)'
+        return
+    }
     if($UpdateGate -ceq 'updating'){
         $Item.Enabled=$false
         $Item.Text='Open Cafe (is updating)'
@@ -3546,6 +3586,7 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
             }
         })
         $menu.Add_Opening({
+            $tick.CafePendingUpdatePhase=Get-HomeCafePendingUpdatePhase $Managed $state
             $availability=Get-HomeTrayOpenCafeAvailability $Managed $state $settingsItem.Enabled
             # Only the existing fresh Open Cafe availability check can add
             # 'safe to open'; never broaden the command's own rechecks.
@@ -3561,6 +3602,7 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
         $openCafeItem.Add_Click({
             # Recheck the same local update fence before entering the action;
             # a stale enabled menu must not race the current readiness wait.
+            $tick.CafePendingUpdatePhase=Get-HomeCafePendingUpdatePhase $Managed $state
             $gate=Get-HomeCafeUpdateMenuGate $tick $state $tick['CafeUpdateRecord'] ([DateTime]::UtcNow.Ticks)
             if($gate -cne 'none'){
                 Set-HomeTrayOpenCafeMenuItem $openCafeItem 'busy' $gate
@@ -3661,9 +3703,9 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
                 return
             }
             & $refresh
-            # Only refresh menu eligibility on an actual update-state
-            # transition while it is open; no new polling or controller I/O.
-            if($menu.Visible -and $tick['CafeUpdateWitness']){
+            # Only refresh open-menu eligibility on an actual phase
+            # transition. The read-only optional status callback never polls.
+            if($menu.Visible -and ($tick['CafeUpdateWitness'] -or $tick['CafePendingUpdatePhase'] -cne 'none' -or $tick['CafeUpdateMenuGate'] -cne 'none')){
                 $gate=if($Managed -and $Managed['ParentExitObservation'] -and (Test-HomeObservedParentExit $Managed)){'none'}
                     else{Get-HomeCafeUpdateMenuGate $tick $state $tick['CafeUpdateRecord'] ([DateTime]::UtcNow.Ticks)}
                 if($gate -cne $tick['CafeUpdateMenuGate']){

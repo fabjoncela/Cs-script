@@ -174,6 +174,19 @@ try {
         $compileArgs += '/define:CAFE_MAINTENANCE_V2', ('/resource:{0},CafeHomeController.Maintenance.v2,public' -f $capability)
     }
     $compileArgs += @($resourceArgs) + @((Join-Path $PSScriptRoot 'CafeManagedUpdateHost.cs'), $generated)
+    if(-not $Fixture){
+        # Compile the same fixed artwork directly into the trusted controller;
+        # no new executable/resource, runtime compiler or package input.
+        foreach($fixedArtwork in @((Join-Path $PSScriptRoot 'CafeHomeNativeEarlySplash.cs'),
+            (Join-Path $releaseSource 'CafeManagedFcSplash.cs'))){
+            $art=Get-Item -LiteralPath $fixedArtwork
+            if($art -isnot [IO.FileInfo] -or ($art.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $art.Length -lt 1 -or $art.Length -gt 24KB){throw 'Invalid fixed native artwork source.'}
+            $artSnapshot=Join-Path $stage $art.Name
+            $stageFiles.Add($artSnapshot)
+            [IO.File]::Copy($art.FullName,$artSnapshot,$false)
+            $compileArgs += $artSnapshot
+        }
+    }
     & $csc @compileArgs
     if ($LASTEXITCODE -ne 0 -or -not [IO.File]::Exists($exe)) { throw 'Native Home controller compilation failed.' }
     [IO.Directory]::Move($publicStage, $output)
