@@ -221,3 +221,14 @@ hashes are emitted. Success and refusal semantics remain unchanged. Native
 and adapter pure fixtures exercise every allowed stage, wrong exit/code,
 multiline, case, unknown and multi-output rejection. This is not a retry,
 deployment or owner consent.
+
+The actual attended diagnostic returned LocalNativeQuiescenceTaskUnknown
+before consent. A read-only WinPS5.1 COM scheduler query reproduced
+`System.IO.FileNotFoundException` with exact HRESULT 0x80070002 for missing
+`\CafeLauncherManagedHomeStarter`. The former COMException-only catch missed
+that exception. The source correction accepts only either exact expected
+exception type with the full missing-file HRESULT from the fixed GetTask
+lookup; connect/folder errors, access denied, wrong HRESULT/low bits, unrelated
+or nested exceptions remain Unknown. Present remains refused. Native fixtures
+exercise the actual missing fixed task and pure present/negative cases,
+without registering or altering any task. No new owner run was performed.
