@@ -220,12 +220,18 @@ if($source -notmatch 'New-Tile "Startup & API Timings" 19 \{ Show-CafeStartupApi
     throw 'The timing button or required startup/API instrumentation is missing.'
 }
 $dashboardTimingNames=@(
-    'Dashboard layout','Dashboard helper setup','Dashboard action tiles','Profile card creation',
-    'Tools & Apps tiles','Manual DPI controls','LIVE LOGS controls','Dashboard finalization'
+    'Dashboard layout','Dashboard helper setup','Profile card creation',
+    'LIVE LOGS controls','Dashboard finalization'
 )
 foreach($timingName in $dashboardTimingNames){
     if($source -notmatch [regex]::Escape("-Name '$timingName' -Group Startup")){
         throw ('Dashboard construction is missing a startup timing phase: '+$timingName)
+    }
+}
+foreach($timingName in 'Dashboard action tiles','Tools & Apps tiles','Manual DPI controls'){
+    if($source -notmatch [regex]::Escape("-Name '$timingName' -Group Later") -or
+       $source -match [regex]::Escape("-Name '$timingName' -Group Startup")){
+        throw ('Hidden Tools timing is not exclusively deferred: '+$timingName)
     }
 }
 if($source -notmatch "Name 'Retained log load' -Group Later" -or

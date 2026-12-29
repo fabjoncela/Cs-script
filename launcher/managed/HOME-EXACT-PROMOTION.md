@@ -28,3 +28,28 @@ Follow-up: reproduce the parallel helper failure in a genuine hosted, read-only
 cold/warm metadata and attestation review (no publication), record the exact
 failing fixed stage safely, and only re-enable Home parallelism after proof
 of reliability. It is not a dependency of this serial recovery.
+
+### Hosted independent parallel-read diagnostic (review source only)
+
+The standalone [read-only diagnostic workflow](../../.github/workflows/cafe-home-promotion-read-diagnostic.yml)
+and [measurer](Measure-CafeHomeParallelReads.ps1) pin the original Home29.2 retained
+run, attempt, unique artifact digest and three file hashes. They do not read a
+protected publication receipt, enter a production environment, invoke the
+publisher, or write to GitHub. Only current exact main, original owner and
+first-attempt explicit dispatch can reach the Windows jobs. Three independent
+hosted jobs start with unchanged parallel, instrumented parallel, or direct parent-runspace serial
+native reads; each then repeats the parallel stages after validated serial
+metadata, exact files and proof reads. The diagnostic copy preserves the
+original native call but returns only a fixed stage/status and elapsed time to
+the log; native output is held in memory, never logged. A native exit/stderr or
+transport refusal is not an established cause of the previous failure. The direct comparator captures redirected WinPS native stderr in memory and
+distinguishes successful native exits with stderr from nonzero exits; the
+original child Stop-on-stream semantics remain unchanged. A 45-second wait
+can request stop but is not a guaranteed process deadline; the hosted job
+timeout is the outer bound. The
+unchanged parent batch reports only success/refusal; instrumented sibling
+results are diagnostic rather than publish authority. No release/activation
+code or Core/Home publisher behavior changes. Run the offline
+[Test-CafeHomeParallelReadDiagnostic.ps1](Test-CafeHomeParallelReadDiagnostic.ps1)
+fixture before requesting independent source review. Hosted proof must be
+observed separately; after original artifact expiry the diagnostic refuses.
