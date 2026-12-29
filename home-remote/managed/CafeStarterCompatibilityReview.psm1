@@ -111,11 +111,12 @@ function Read-CafeStableControllerClaim($Json){
         $sid=[Security.Principal.SecurityIdentifier]::new($d.owner)
         if($sid.Value -cne $d.owner){throw 'ClaimMalformed'}
     }catch{throw 'ClaimMalformed'}
-    if($d.controllerRelease -isnot [string] -or $d.controllerRelease -cnotmatch '\A[0-9]{4}\.(?:[1-9]|1[0-2])\.(?:[1-9]|[12][0-9]|3[01])\.[1-9][0-9]{0,8}\z'){throw 'ClaimMalformed'}
+    # Match the existing Get-CafeManagedVersion grammar without importing the
+    # production Core module into this isolated review policy.
+    if($d.controllerRelease -isnot [string] -or $d.controllerRelease -cnotmatch '\A([0-9]{4}\.[0-9]{2}\.[0-9]{2})\.[1-9][0-9]{0,8}\z'){throw 'ClaimMalformed'}
     try{
-        $v=[Version]::Parse($d.controllerRelease)
-        $null=[DateTime]::new($v.Major,$v.Minor,$v.Build)
-        if($v.ToString() -cne $d.controllerRelease){throw 'ClaimMalformed'}
+        $null=[DateTime]::ParseExact($Matches[1],'yyyy.MM.dd',[Globalization.CultureInfo]::InvariantCulture)
+        $null=[Version]::Parse($d.controllerRelease)
     }catch{throw 'ClaimMalformed'}
     if(-not (Test-CafeStarterCapabilityList $d.capabilities) -or $d.capabilities -cnotcontains 'StableStarterStateV2'){throw 'ClaimUnsupported'}
     $ordered=[ordered]@{}
@@ -153,6 +154,12 @@ function Get-CafeStableStarterTransitionConsistency {
         if($before.starterDescriptor -cne $starterHash -or $after.starterDescriptor -cne $starterHash -or
            $before.controllerDescriptor -cne (Get-CafeStableClaimHash $RollbackControllerDescriptor) -or
            $after.controllerDescriptor -cne (Get-CafeStableClaimHash $CandidateControllerDescriptor)){throw 'DescriptorBindingMismatch'}
+        # Reject an impossible already-current claim; a candidate that merely
+        # narrows unsupported prior capabilities cannot repair its provenance.
+        $currentProposal=Get-CafeStableStarterCompatibilityProposal $StarterDescriptor $RollbackControllerDescriptor $RollbackControllerDescriptor $before.capabilities
+        if($currentProposal.Status -cne 'CompatibleProposalOnly' -or
+           $before.protocol -ne $currentProposal.Protocol -or $before.state -ne $currentProposal.State -or
+           ($before.capabilities -join ',') -cne ($currentProposal.Capabilities -join ',')){throw 'CurrentCompatibilityRefused'}
         $proposal=Get-CafeStableStarterCompatibilityProposal $StarterDescriptor $CandidateControllerDescriptor $RollbackControllerDescriptor $before.capabilities
         if($proposal.Status -cne 'CompatibleProposalOnly'){throw 'CompatibilityRefused'}
         if($after.protocol -ne $proposal.Protocol -or $after.state -ne $proposal.State -or
@@ -163,7 +170,7 @@ function Get-CafeStableStarterTransitionConsistency {
     }catch{
         $known=@('ClaimMalformed','ClaimUnsupported','ClaimNoncanonical','ExpectedPinMalformed',
             'PredecessorMismatch','StableIdentityMismatch','GenerationMismatch','CandidateMismatch',
-            'ReleaseNotIncreasing','InventoryMismatch','DescriptorBindingMismatch','CompatibilityRefused','NegotiationMismatch')
+            'ReleaseNotIncreasing','InventoryMismatch','DescriptorBindingMismatch','CurrentCompatibilityRefused','CompatibilityRefused','NegotiationMismatch')
         $reason=$_.Exception.Message
         if($known -cnotcontains $reason){$reason='ClaimMalformed'}
         return [pscustomobject][ordered]@{Status='Refused';Reason=$reason}

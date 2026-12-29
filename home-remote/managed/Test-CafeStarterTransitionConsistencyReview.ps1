@@ -59,12 +59,19 @@ Require (Propose -version '2026.12.30.1') 'CandidateMismatch'
 Require (Propose -after ($new.Replace(('8'*64),('5'*64))) -image ('5'*64)) 'CandidateMismatch'
 Require (Propose -after ($new.Replace('2026.12.29.1','2026.12.28.1')) -version '2026.12.28.1') 'ReleaseNotIncreasing'
 Require (Propose -after ($new.Replace('2026.12.29.1','2026.12.27.1')) -version '2026.12.27.1') 'ReleaseNotIncreasing'
-Require (Propose -after ($new.Replace('2026.12.29.1','2026.2.30.1')) -version '2026.2.30.1') 'ClaimMalformed'
+$padded=Claim 8 ('8'*64) ('9'*40) '2027.01.01.1' $stable $oldHash
+$ok=Propose -after $padded -version '2027.01.01.1'
+if($ok.Status -cne 'ConsistentProposalAnchorUnavailable'){throw 'Padded release refused'}
+Require (Propose -after ($new.Replace('2026.12.29.1','2027.1.1.1')) -version '2027.1.1.1') 'ClaimMalformed'
+Require (Propose -after ($new.Replace('2026.12.29.1','2026.02.30.1')) -version '2026.02.30.1') 'ClaimMalformed'
 Require (Propose -after ($new.Replace(('4'*64),('a'*64)))) 'InventoryMismatch'
 Require (Propose -r $legacy) 'DescriptorBindingMismatch'
 $oldLegacy=Claim 7 ('5'*64) ('6'*40) '2026.12.28.1' $legacy ('7'*64)
 $newLegacy=Claim 8 ('8'*64) ('9'*40) '2026.12.29.1' $stable (Hash $oldLegacy)
-Require (Propose -before $oldLegacy -after $newLegacy -pin (Hash $oldLegacy) -r $legacy) 'CompatibilityRefused'
+Require (Propose -before $oldLegacy -after $newLegacy -pin (Hash $oldLegacy) -r $legacy) 'CurrentCompatibilityRefused'
+$oldImpossible=Claim 7 ('5'*64) ('6'*40) '2026.12.28.1' $onlySchema ('7'*64)
+$newFromImpossible=Claim 8 ('8'*64) ('9'*40) '2026.12.29.1' $onlySchema (Hash $oldImpossible) @('StableStarterStateV2')
+Require (Propose -before $oldImpossible -after $newFromImpossible -pin (Hash $oldImpossible) -c $onlySchema -r $onlySchema) 'CurrentCompatibilityRefused'
 Require (Propose -s $onlySchema) 'DescriptorBindingMismatch'
 Require (Propose -c @($stable)) 'DescriptorBindingMismatch'
 Require (Propose -after $new -c $onlySchema) 'DescriptorBindingMismatch'
