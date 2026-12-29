@@ -1,0 +1,59 @@
+name: Diagnose Home promotion parallel reads (read-only)
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/cafe-home-promotion-read-diagnostic.yml'
+      - 'launcher/managed/*CafeHomeParallelRead*'
+  workflow_dispatch:
+    inputs:
+      expected_source:
+        description: Exact reviewed current main SHA
+        required: true
+        type: string
+      confirm:
+        description: Type diagnose-home-52415110380-read-only
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+  attestations: read
+concurrency:
+  group: cafe-home-parallel-read-diagnostic
+  cancel-in-progress: false
+jobs:
+  source-fixtures:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-2025
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Closed native diagnostic fixtures
+        shell: powershell
+        run: ./launcher/managed/Test-CafeHomeParallelReadDiagnostic.ps1
+  diagnose:
+    if: github.repository == 'fabjoncela/Cs-script' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.actor == 'fabjoncela' && github.actor_id == '99296979' && github.triggering_actor == 'fabjoncela' && github.run_attempt == 1 && inputs.expected_source == github.sha && inputs.confirm == 'diagnose-home-52415110380-read-only'
+    runs-on: windows-2025
+    timeout-minutes: 7
+    strategy:
+      fail-fast: false
+      matrix:
+        first: [Parallel, Instrumented, Serial]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Closed native diagnostic fixtures
+        shell: powershell
+        run: ./launcher/managed/Test-CafeHomeParallelReadDiagnostic.ps1
+      - name: Observe exact retained reads only
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CAFE_DIAGNOSTIC_SOURCE: ${{ inputs.expected_source }}
+          CAFE_DIAGNOSTIC_FIRST: ${{ matrix.first }}
+        run: ./launcher/managed/Measure-CafeHomeParallelReads.ps1
