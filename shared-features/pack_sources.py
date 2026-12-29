@@ -19,6 +19,7 @@ FEATURES = {
     "Get-CafeCS2CfgSensitivity": ("CfgSensitivityV1.cs",),
     "New-CafeGraphicsHistoryWorker": ("GraphicsHistoryBackgroundWorker.cs",),
     "New-CafeProfileHistoryWorker": ("ProfileHistoryBackgroundWorker.cs",),
+    "New-CafeGitHubDeviceFlowWorker": ("GitHubDeviceFlowWorker.cs",),
 }
 
 # Leave room for the existing portable-to-managed transition seed metadata.
@@ -36,13 +37,23 @@ def main():
     original = check_index(root) if args.check_index else check(root) if args.check else read_sources(root)
     text = original.decode("utf-8")
     for name, filenames in FEATURES.items():
-        if args.check_index:
+        if name == "New-CafeGitHubDeviceFlowWorker":
+            # This extracted literal has exact CRLF and no final newline.
+            source_bytes = (staged_blob(root, "shared-features/" + filenames[0], MAX_LAUNCHER_BYTES)
+                            if args.check_index else (sources / filenames[0]).read_bytes())
+            if (not source_bytes or source_bytes.endswith(b"\r\n") or b"\x00" in source_bytes
+                    or b"\r" in source_bytes.replace(b"\r\n", b"")
+                    or b"\n" in source_bytes.replace(b"\r\n", b"")):
+                raise ValueError("Invalid exact GitHub device-flow literal encoding")
+            source_bytes.decode("utf-8", errors="strict")
+        elif args.check_index:
             source = "\0".join(staged_blob(root, "shared-features/" + filename, MAX_LAUNCHER_BYTES)
                                .decode("utf-8").replace("\r\n", "\n").replace("\r", "\n").rstrip()
                                for filename in filenames)
         else:
             source = "\0".join((sources / filename).read_text(encoding="utf-8").rstrip() for filename in filenames)
-        source_bytes = source.encode("utf-8")
+        if name != "New-CafeGitHubDeviceFlowWorker":
+            source_bytes = source.encode("utf-8")
         start = text.index(f"function {name} {{\r\n")
         end = text.index("\r\nfunction ", start)
         matches = list(re.finditer(r"Expand-CafeFeatureSource '([A-Za-z0-9+/=]+)'", text[start:end]))

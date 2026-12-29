@@ -88,3 +88,32 @@ four outstanding GETs, and runs the original full seven-write transaction
 sequence plus multi-page/duplicate/head-change/failure/pagination negatives.
 Actual hosted publication time has not been established. This is source/local
 fixture work only; it does not arm or dispatch the 0.7.18 protected release.
+
+### Exact already-reviewed pre-POST source-change recovery
+
+The actual original owner dispatcher run `52411996350`, attempt 1, source
+`26e4c4a9ee930d570d8fe572b03402167e3b5686`, stopped with the fixed
+`main-source-changed` refusal before the sole POST. Exact failed job
+`162126804112` and its five closed step results were read back; the actual
+masked raw log was retrieved twice (16,568 bytes, SHA-256
+`969d7bcde7067c47b08971daf1b90787fc0eca9f6f8cd5f3145ee8201926c508`), contained
+exactly one refusal and no acknowledged dispatch. The two source checks with
+that failure are both before the sole POST. Publisher history was empty,
+target tag/release/draft absent, and previous immutable Latest .17 intact.
+Both scoped enable flags were disarmed; the approved receipt and secret remain.
+
+This source-only recovery strictly admits one newly owner-dispatched run
+(with `recovery_failed_run=52411996350` and the same reviewed receipt) only
+when both exact filtered and all-ref histories contain exactly that known
+failed owner run and this current first-attempt owner run. It confirms actual
+prior run/job/steps/source blobs and the fixed log digest through one dedicated
+same-token official CLI GET with no raw output; generic API redirect policy
+is unchanged. It verifies original candidate run/artifact/source/input blobs,
+absent target tag and complete bounded available release inventory, unchanged
+immutable Latest, and zero publisher histories before the unchanged single final POST.
+All existing exact current-main and genuine protected policy/owner checks stay
+in force. The protected publisher repeats authoritative contents-write draft
+and target absence checks; the dispatcher only reads its available inventory. Any other prior attempt, missing/changed log, extra run, ambiguous
+POST, failed preflight, or source movement refuses: no generic replay and no
+new release/activation/approval authority. Do not arm/dispatch until reviewed;
+serialize main changes until the child enters genuine owner review.

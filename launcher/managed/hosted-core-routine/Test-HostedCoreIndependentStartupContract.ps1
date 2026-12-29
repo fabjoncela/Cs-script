@@ -354,4 +354,54 @@ foreach($case in @(
     if(-not $refused){throw 'Contradictory or unobserved routine rollback accepted.'}
 }
 'PASS: prior rollback mode is derived from actual stable-entry member shape and requires one consistent native observation; no fixture authorizes a proof or install.'
+# Exact new lane source-only guard fixtures. No hosted identity/account action.
+foreach($leaf in 'Test-CafeHostedCoreSetup.ps1','Invoke-CafeHostedCoreSetupChild.ps1'){
+    $e=$null;$t=$null;$a=[Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot $leaf),[ref]$t,[ref]$e)
+    $g=@($a.FindAll({param($n) $n -is [Management.Automation.Language.IfStatementAst] -and $n.Extent.Text.StartsWith('if($ManagedSplashComparisonReview -and')},$true))
+    if($e.Count -or $g.Count -ne 1){throw 'Missing exact managed FC comparator guard'}
+    $block=[scriptblock]::Create($g[0].Extent.Text);$supervisor=$leaf -ceq 'Test-CafeHostedCoreSetup.ps1'
+    $save=@{};foreach($k in 'GITHUB_ACTOR','GITHUB_TRIGGERING_ACTOR','GITHUB_RUN_ATTEMPT','CORE_VERSION','CORE_SOURCE','CORE_BUILD_RUN'){$save[$k]=[Environment]::GetEnvironmentVariable($k,'Process')}
+    try{
+        $ManagedSplashComparisonReview=$true;$SplashComparisonReview=$true;$Post370ComparisonReview=$true;$IndependentStartupReview=$true;$DiagnosticStagesReview=$true;$RequireFreshBackend=$true
+        $MatchedStartupReview=$false;$CombinedFunctionalReview=$false;$Manual282Review=$false;$Manual284Review=$false;$Entry273Review=$false;$Repair273Review=$false;$Scenario='Setup'
+        $Published=$false;$FirstVersion='2026.12.29.1';$FirstSource='1e6552b007500252e623d8bafd2402e7745ea643'
+        foreach($k in $save.Keys){[Environment]::SetEnvironmentVariable($k,$null,'Process')}
+        function Expect-ManagedFcRefusal {try{& $block;throw 'Unexpected managed FC admission'}catch{if($_.Exception.Message -cne 'Wrong exact Core 29.1 managed splash comparison reviewer.'){throw}}}
+        if($supervisor){
+            Expect-ManagedFcRefusal
+            $env:GITHUB_ACTOR='fabjoncela';$env:GITHUB_TRIGGERING_ACTOR='fabjoncela';$env:GITHUB_RUN_ATTEMPT='1';$env:CORE_VERSION='2026.12.29.1';$env:CORE_SOURCE=$FirstSource;$env:CORE_BUILD_RUN='52410265135'
+        }elseif($g[0].Extent.Text -match '\$env:'){throw 'Managed FC child role depends on supervisor environment'}
+        & $block
+        $Published=$true;Expect-ManagedFcRefusal
+        $FirstVersion='2026.12.28.4';$FirstSource='b06dada5f4ddfb99d2c0775122f2371801d10ba8';& $block
+        $Published=$false;Expect-ManagedFcRefusal;$Published=$true
+        $SplashComparisonReview=$false;Expect-ManagedFcRefusal;$SplashComparisonReview=$true
+        $Manual284Review=$true;Expect-ManagedFcRefusal;$Manual284Review=$false
+        $FirstVersion='2026.12.28.2';$FirstSource='b32b7c1bc2d9e2c480c648de003afd355829b31d';Expect-ManagedFcRefusal
+        $Published=$false;$FirstVersion='2026.12.29.1';$FirstSource='0'*40;Expect-ManagedFcRefusal
+        if($supervisor){$FirstSource='1e6552b007500252e623d8bafd2402e7745ea643';$env:GITHUB_RUN_ATTEMPT='2';Expect-ManagedFcRefusal;$env:GITHUB_RUN_ATTEMPT='1';$env:CORE_BUILD_RUN='1';Expect-ManagedFcRefusal}
+    }finally{foreach($k in $save.Keys){[Environment]::SetEnvironmentVariable($k,$save[$k],'Process')}}
+}
+$e=$null;$t=$null;$a=[Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot 'Test-CafeHostedCoreSetup.ps1'),[ref]$t,[ref]$e)
+$fn=@($a.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Get-HostedCoreManagedSplashEvidence'},$true))
+if($e.Count -or $fn.Count -ne 1){throw 'Missing managed native evidence validator'}
+. ([scriptblock]::Create($fn[0].Extent.Text))
+function New-ManagedFcRows([string]$Version,[string]$FirstStatus='ObservedBeforeMain',[string]$FirstOwner='Ownerless',[int]$FirstMs=100){
+    @("PHASE: native FC $Version run 1 $FirstStatus ms $FirstMs main $FirstOwner","PHASE: native FC $Version run 2 NotObserved ms -1 main Ownerless","PHASE: native FC $Version run 3 Unavailable ms -1 main Ownerless")+@(1..3|ForEach-Object {"PHASE: matched $Version run $_ visible 500 settled 700 source Backend appPaint -1 appChecks -1"})
+}
+$good=New-ManagedFcRows '2026.12.29.1';if(@(Get-HostedCoreManagedSplashEvidence $good '2026.12.29.1' $false).Count -ne 3){throw 'Exact native observation omitted'}
+$baseline=New-ManagedFcRows '2026.12.28.4' 'NotObserved' 'Ownerless' -1;if(@(Get-HostedCoreManagedSplashEvidence $baseline '2026.12.28.4' $true).Count -ne 3){throw 'Baseline without splash must be admitted'}
+foreach($bad in @(
+    ,(New-ManagedFcRows '2026.12.29.1' 'NotObserved' 'Ownerless' -1)
+    ,(New-ManagedFcRows '2026.12.29.1' 'ObservedBeforeMain' 'Owned' 100)
+    ,(New-ManagedFcRows '2026.12.29.1' 'ObservedBeforeMain' 'Ownerless' 500)
+    ,(New-ManagedFcRows '2026.12.29.1' 'ObservedBeforeMain' 'Ownerless' -1)
+    ,($good[0..4])
+    ,($good+@($good[0]))
+    ,($good -replace 'source Backend','source Mirror')
+)){
+    $refused=$false;try{$null=Get-HostedCoreManagedSplashEvidence $bad '2026.12.29.1' $false}catch{$refused=$true}
+    if(-not $refused){throw 'Malformed or unobserved native managed FC evidence accepted'}
+}
+'PASS: exact Core29.1 managed FC lane, published 28.4 baseline, first-attempt owner gate, three ownerless main windows and at least one pre-main native witness; fixture only.'
 & (Join-Path $PSScriptRoot 'Test-CafeHostedFcNativeObservation.ps1')

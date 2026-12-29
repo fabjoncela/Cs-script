@@ -38,7 +38,7 @@ Start with [architecture and maintenance](docs/CAFE-MAINTENANCE.md) for ownershi
 
 **Evidence:** Source, verified build, published artifact, deploy, disposable Windows pilot and paired-PC acceptance are separate. Check origin/main, immutable assets and fresh endpoint or PC evidence as appropriate. Portable, Core, Home runtime, Home controller, Starter and Web Runner all have independent versions.
 
-**Portable source maintainability stage 2 (source-only checkpoint):** The twelve ordered raw CRLF [canonical portable source sections](docs/PORTABLE-SOURCE-CANONICAL.md) are now the editable source; `cafe.bat` remains the same tracked generated delivery artifact. Generate from source; never edit the generated BAT directly. Version marker lives in `01-bootstrap.part`; shared-feature packing and automatic version updates regenerate the BAT. Hooks/CI reject source/working/staged drift. Initial artifact bytes and all runtime, package and release contracts are unchanged. C# plans remain parked.
+**Portable source maintainability stage 2 (source-only checkpoint):** The twelve ordered raw CRLF [canonical portable source sections](docs/PORTABLE-SOURCE-CANONICAL.md) are now the editable source; `cafe.bat` remains the same tracked generated delivery artifact. Generate from source; never edit the generated BAT directly. Version marker lives in `01-bootstrap.part`; shared-feature packing and automatic version updates regenerate the BAT. Hooks/CI reject source/working/staged drift. Initial artifact bytes and all runtime, package and release contracts are unchanged. C# plans remain parked. Legacy GitHub device-flow helper extraction is byte-exact after existing gzip expansion (5,773 bytes of portable headroom recovered); no auto sign-in, eager startup import or new feature is introduced.
 
 ## Developer command reference
 
@@ -558,6 +558,18 @@ separate. Existing shortcuts, targets, receipts and closed managed archive
 contracts are unchanged; raw BAT association and shortcut artwork need a
 separate verified migration, not a registry workaround.
 
+**Exact Core 29.1 native FC comparator admission (review only):** The separate
+owner-dispatched independent startup comparator admits only the verified
+Core 29.1 build `52410265135` from `1e6552b007500252e623d8bafd2402e7745ea643`
+against the exact immutable Core 28.4 public Setup/runtime pair. It checks the
+closed nine-job build inventory, exact retained receipts, public baseline pins
+and existing native proof/Setup gates. All three actual launches per version
+must settle with fresh Backend and ownerless main windows; candidate requires
+at least one bounded exact same-PID pre-main native FC observation. Missing
+or ambiguous evidence cannot establish successful splash acceptance. The
+receipt is review-only, not routine publication, installed state or paired
+acceptance. Historical 28.2/28.3/28.4 comparison lanes remain unchanged.
+
 **Managed tagged-build gate correction (review source):** The first tagged Home
 29.1 build (run 52410265261) passed the strict fixture aggregate, but Actions'
 implicit transitive success check skipped `candidate` because the Core-only
@@ -576,3 +588,17 @@ Genuine Home 28.4/28.5 disposable proof tests passed; a separately attested
 host, real paired observation and reviewed UI migration remain required.
 
 - Durable installed-only Control Center review: dynamic exact current immutable Home selection/source and retained five-file proof under bounded ordinary activity/Center install fences, independent source-only native adapter and distinct 19-row host closure; historical `.28.3` selected companion / 26.6 controller lineage retained and no per-runtime repin. Native actual public proof disposable checks for `.28.4/.28.5`, strict compiled transport and local diagnostic tests passed. Build-only workflow `cafe-control-center-durable-status-build.yml` requires reviewed source and owner dispatch; separately attested host/holder, genuine paired receipt and reviewed canonical UI admission+rollback are still needed. No actual pairing, component, operational authority or local UI changes. See `launcher/control-center/DURABLE-INSTALLED-STATUS-REVIEW.md` and `DURABLE-STATUS-DIAGNOSTICS-REVIEW.md`.
+
+**Runner fixed pre-POST source-change recovery (review source):** The original
+owner dispatcher run 52411996350 refused because reviewed main moved while it
+queued, before its sole POST; no publisher or target mutation occurred. Both
+enable flags were disarmed. A separate exact one-time owner recovery input
+requires that one authenticated failed run, closed job/step and original
+source/log digest, exactly two dispatcher histories, absent target and zero
+publisher history, unchanged candidate receipt/source and genuine existing
+protected policy. No generic failed/uncertain replay, protected bypass or
+publication is introduced. See the protected route review for exact evidence.
+
+- Ordinary Home Control Center route (disarmed review): current shared Settings/tray entry pins legacy `.19`, so separate `.28.3` canonical and status holders do not affect those normal buttons. Preserve literal `.28.3` proof anchor and old `.19` fallback. New prospective exact Home-only managed dual transform keeps raw portable/Agent bytes unchanged and can switch both ordinary entrypoints once a distinct durable holder is independently attested and genuinely owner-admitted. See [ordinary durable launch review](launcher/control-center/DURABLE-STATUS-ORDINARY-LAUNCH-REVIEW.md); synthetic source plan fixtures are not release/admission proof.
+
+**Durable installed-status holder (source review only):** A distinct holder verifies its own future independently attested subject, the exact native host/manifest and canonical .28.3 companion, and renders the current accepted installed-version receipt across Home updates. Unknown/stale diagnostics are bounded and redacted; missing dependency proof after self verification shows a safe Unknown view. The separate [owner-dispatched retained holder build](launcher/control-center/DURABLE-STATUS-HOLDER-REVIEW.md#separate-hosted-holder-build-only-route-review-source) requires an actual independently reviewed native run/artifact/plan and real proof before generating or attesting holder source; no release, activation, package wiring or installed migration. The existing canonical and fallback paths remain unchanged.

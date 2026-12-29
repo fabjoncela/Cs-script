@@ -27,7 +27,8 @@ class CanonicalPortableSourceTest(unittest.TestCase):
         root = Path(temporary.name)
         shutil.copytree(source.ROOT / source.SOURCE_DIR, root / source.SOURCE_DIR)
         (root / "cafe.bat").write_bytes(self.original)
-        (root / ".gitattributes").write_bytes(b"*.bat -text\nlauncher/portable-source/*.part -text\n")
+        (root / ".gitattributes").write_bytes(b"*.bat -text\nlauncher/portable-source/*.part -text\n"
+                                             b"shared-features/GitHubDeviceFlowWorker.cs -text\n")
         return root
 
     def init_repo(self, root):
@@ -134,6 +135,21 @@ class CanonicalPortableSourceTest(unittest.TestCase):
         packer = [sys.executable, "-B", str(root / "shared-features/pack_sources.py")]
         subprocess.run(packer + ["--check"], check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.init_repo(root)
+        subprocess.run(packer + ["--check-index"], check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        # The extracted legacy C# literal is intentionally unlike the other
+        # normalized shared sources: its canonical/index bytes are exact CRLF.
+        device_path = "shared-features/GitHubDeviceFlowWorker.cs"
+        device = root / device_path
+        exact = device.read_bytes()
+        self.assertEqual(git(root, "show", ":" + device_path), exact)
+        device.write_bytes(exact.replace(b"\r\n", b"\n"))
+        git(root, "add", device_path)
+        for mode in ("--check", "--check-index"):
+            refused = subprocess.run(packer + [mode], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertIn(b"Invalid exact GitHub device-flow literal encoding", refused.stderr)
+        device.write_bytes(exact)
+        git(root, "add", device_path)
         subprocess.run(packer + ["--check-index"], check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         feature = root / "shared-features/GraphicsHistoryV1.cs"
         previous = feature.read_bytes()

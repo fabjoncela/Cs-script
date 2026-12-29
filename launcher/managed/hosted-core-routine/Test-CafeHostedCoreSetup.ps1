@@ -10,7 +10,7 @@ param([Parameter(Mandatory)][string]$ApprovedSource,[Parameter(Mandatory)][strin
       [ValidatePattern('\A[a-f0-9]{64}\z')][string]$CompanionSha256,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$CompanionProofSha256,
       [string]$RepairDirectory,[string]$RestoreDirectory,[ValidatePattern('\A[a-f0-9]{40}\z')][string]$RepairSource,
       [ValidatePattern('\A[a-f0-9]{64}\z')][string]$RepairSha256,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$RepairProofSha256,
-      [ValidatePattern('\A[a-f0-9]{64}\z')][string]$RestoreSha256,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$RestoreProofSha256,[switch]$IndependentStartupReview,[switch]$MatchedStartupReview,[switch]$DiagnosticStagesReview,[switch]$RequireFreshBackend,[switch]$CombinedFunctionalReview,[switch]$Post370ComparisonReview,[switch]$SplashComparisonReview,[switch]$Manual282Review,[switch]$Manual284Review,[switch]$Entry273Review,[switch]$Repair273Review)
+      [ValidatePattern('\A[a-f0-9]{64}\z')][string]$RestoreSha256,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$RestoreProofSha256,[switch]$IndependentStartupReview,[switch]$MatchedStartupReview,[switch]$DiagnosticStagesReview,[switch]$RequireFreshBackend,[switch]$CombinedFunctionalReview,[switch]$Post370ComparisonReview,[switch]$SplashComparisonReview,[switch]$ManagedSplashComparisonReview,[switch]$Manual282Review,[switch]$Manual284Review,[switch]$Entry273Review,[switch]$Repair273Review)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $background=$Scenario -cin @('BackgroundDecline','BackgroundAccept','BackgroundRollback','BackgroundRecoveryRestore')
@@ -59,7 +59,11 @@ if($Manual284Review -and ($SplashComparisonReview -or $Manual282Review -or $Entr
 if(($lazyToolsReview -or ($lazySettingsReview -and -not $Manual282Review)) -and (-not $IndependentStartupReview -or -not $DiagnosticStagesReview -or -not $Post370ComparisonReview -or $MatchedStartupReview -or $CombinedFunctionalReview -or $Scenario -cne 'Setup' -or $Published -or -not $RequireFreshBackend -or $env:GITHUB_ACTOR -cne 'fabjoncela')){throw 'Wrong exact lazy tab comparison reviewer.'}
 $splashCandidateSource='75374d24dc44967bd4273fb01dd5d3f04715636a' # Exact merged splash candidate source.
 $inlineSplashSource='b06dada5f4ddfb99d2c0775122f2371801d10ba8' # Independently verified Core28.4 retained build.
-if($SplashComparisonReview -and ($splashCandidateSource -cnotmatch '\A[a-f0-9]{40}\z' -or -not $Post370ComparisonReview -or -not $IndependentStartupReview -or -not $DiagnosticStagesReview -or $MatchedStartupReview -or $CombinedFunctionalReview -or $Manual282Review -or $Manual284Review -or $Entry273Review -or $Repair273Review -or
+if($ManagedSplashComparisonReview -and (-not $SplashComparisonReview -or -not $Post370ComparisonReview -or -not $IndependentStartupReview -or -not $DiagnosticStagesReview -or $MatchedStartupReview -or $CombinedFunctionalReview -or $Manual282Review -or $Manual284Review -or $Entry273Review -or $Repair273Review -or
+   $Scenario -cne 'Setup' -or
+   -not (($Published -and $FirstVersion -ceq '2026.12.28.4' -and $FirstSource -ceq 'b06dada5f4ddfb99d2c0775122f2371801d10ba8') -or
+         (-not $Published -and $FirstVersion -ceq '2026.12.29.1' -and $FirstSource -ceq '1e6552b007500252e623d8bafd2402e7745ea643')) -or -not $RequireFreshBackend -or $env:GITHUB_ACTOR -cne 'fabjoncela' -or $env:GITHUB_TRIGGERING_ACTOR -cne 'fabjoncela' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or $env:CORE_VERSION -cne '2026.12.29.1' -or $env:CORE_SOURCE -cne '1e6552b007500252e623d8bafd2402e7745ea643' -or $env:CORE_BUILD_RUN -cne '52410265135')){throw 'Wrong exact Core 29.1 managed splash comparison reviewer.'}
+if($SplashComparisonReview -and -not $ManagedSplashComparisonReview -and ($splashCandidateSource -cnotmatch '\A[a-f0-9]{40}\z' -or -not $Post370ComparisonReview -or -not $IndependentStartupReview -or -not $DiagnosticStagesReview -or $MatchedStartupReview -or $CombinedFunctionalReview -or $Manual282Review -or $Manual284Review -or $Entry273Review -or $Repair273Review -or
    -not $RequireFreshBackend -or $Scenario -cne 'Setup' -or $env:GITHUB_ACTOR -cne 'fabjoncela' -or $env:GITHUB_TRIGGERING_ACTOR -cne 'fabjoncela' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or
    -not (($Published -and $FirstVersion -ceq '2026.12.28.2' -and $FirstSource -ceq 'b32b7c1bc2d9e2c480c648de003afd355829b31d') -or
          (-not $Published -and $FirstVersion -ceq '2026.12.28.3' -and $FirstSource -ceq $splashCandidateSource) -or
@@ -252,6 +256,29 @@ function Get-HostedCorePriorRollbackMode([byte[]]$Bytes){
     }
     throw 'Unknown prior rollback contract.'
 }
+function Get-HostedCoreManagedSplashEvidence([string[]]$Safe,[string]$Version,[bool]$Published){
+    if(($Published -and $Version -cne '2026.12.28.4') -or (-not $Published -and $Version -cne '2026.12.29.1')){throw 'Wrong managed FC evidence role'}
+    $observed=@($Safe|Where-Object {$_ -cmatch '^PHASE: native FC '})
+    if($observed.Count -ne 3){throw 'Missing exact managed FC native observations'}
+    $count=0
+    foreach($i in 1,2,3){
+        $regex='^PHASE: native FC '+[regex]::Escape($Version)+' run '+$i+' (ObservedBeforeMain|NotObserved|Unavailable) ms (-?[0-9]{1,5}) main (Ownerless|Owned|Unavailable)$'
+        $rows=@($observed|Where-Object {$_ -cmatch $regex})
+        if($rows.Count -ne 1){throw 'Missing unique exact managed FC native observation'}
+        $m=[regex]::Match($rows[0],$regex)
+        if($m.Groups[3].Value -cne 'Ownerless'){throw 'Managed FC main window not independently ownerless'}
+        $timing='^PHASE: matched '+[regex]::Escape($Version)+' run '+$i+' visible ([0-9]{1,5}) settled [0-9]+ source Backend appPaint -?[0-9]+ appChecks -?[0-9]+$'
+        $times=@($Safe|Where-Object {$_ -cmatch $timing})
+        if($times.Count -ne 1){throw 'Missing exact managed FC visible timing'}
+        $visible=[long]([regex]::Match($times[0],$timing).Groups[1].Value);$ms=[long]$m.Groups[2].Value
+        if($m.Groups[1].Value -ceq 'ObservedBeforeMain'){
+            if($ms -lt 0 -or $ms -ge $visible){throw 'Invalid pre-main managed FC timing'}
+            $count++
+        }elseif($ms -ne -1){throw 'Unexpected unobserved managed FC timing'}
+    }
+    if(-not $Published -and $count -lt 1){throw 'No exact managed FC pre-main native witness'}
+    return $observed
+}
 function Assert-HostedCorePriorRollbackObservation([string]$Mode,[string[]]$Safe,[string]$ExpectedReceipt){
     $dispatchLabel='PASS: dispatched failure retained prior without reopen, distinct invocation reopened exact verified prior without retry.'
     $legacyLabel='PASS: genuine next Core failed its Windows launch and the prior verified UI reopened without retry.'
@@ -349,6 +376,7 @@ try{
     if($DiagnosticStagesReview){$arg+= ' -DiagnosticStagesReview'}
     if($Post370ComparisonReview){$arg+= ' -Post370ComparisonReview'}
     if($SplashComparisonReview){$arg+= ' -SplashComparisonReview'}
+    if($ManagedSplashComparisonReview){$arg+= ' -ManagedSplashComparisonReview'}
     if($CombinedFunctionalReview){$arg+= ' -CombinedFunctionalReview'}
     if($Manual282Review){$arg+= ' -Manual282Review'}
     if($Manual284Review){$arg+= ' -Manual284Review'}
@@ -435,6 +463,7 @@ try{
             $observed=@($safe|Where-Object {$_ -cmatch '^PHASE: (stages|matched) '})
             if($observed.Count -ne 9){throw 'Unexpected comparison observation count.'}
             $evidence=[ordered]@{version=$FirstVersion;source=$FirstSource;observations=$observed}
+            if($ManagedSplashComparisonReview){$evidence['nativeFcObservations']=@(Get-HostedCoreManagedSplashEvidence ($safe.ToArray()) $FirstVersion ([bool]$Published))}
             $detail=@($safe|Where-Object {$_ -cmatch '^PHASE: compile-layout [123] compile [0-9]{1,6} layout [0-9]{1,6}$'})
             if(($compileLayoutReview -or $lazyToolsReview -or $lazySettingsReview) -and $detail.Count -ne 3){throw 'Exact V2 compile/layout evidence is required.'}
             if($detail.Count){

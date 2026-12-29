@@ -33,6 +33,14 @@ retain the same existing encoded payload; no wholesale recompression. If a
 multi-file writer fails mid-operation, parity checks fail closed; inspect the
 source and regenerate explicitly rather than assuming the BAT is valid.
 
+The existing legacy GitHub device-flow C# helper is also packed (not a new
+flow or feature). Its canonical `shared-features/GitHubDeviceFlowWorker.cs`
+retains the exact original CRLF literal bytes with no terminal newline. The
+factory still loads/compiles only when invoked; no startup import or network
+request is added. Packed and canonical bytes must match in the working tree
+and index. Native construction tests do not start sign-in. The extraction
+reduced the raw BAT by 5,773 bytes; all portable and managed limits remain.
+
 For version changes, the unique authoritative `# CAFE_RELEASE` line belongs to
 `01-bootstrap.part`. The existing automatic release workflow calculates its
 next marker using the previous/event Git BAT identity and existing date rules;
