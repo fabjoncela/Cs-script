@@ -23,8 +23,8 @@ function Undo-ExactCoreLazyTools([string]$Text,[ValidateSet('Core','Home')][stri
         if($at -lt 0 -or $last -le $at){throw 'Missing raw Tools region.'};$raw.Substring($at,$last-$at)
     }
     $gridOriginal=Raw-Region '$toolsGrid=New-Object System.Windows.Forms.TableLayoutPanel' '$utilities.Controls.Add($toolsGrid)'
-    $actionOriginal=Raw-Region '$script:DashboardActionTilesTimingId=Start-CafeTimingOperation -Type ''Local'' -Name ''Dashboard action tiles'' -Group Startup' 'Complete-CafeTimingOperation -Id $script:DashboardActionTilesTimingId -Outcome ''Success'''
-    $toolsOriginal=Raw-Region '$script:DashboardToolsTilesTimingId=Start-CafeTimingOperation -Type ''Local'' -Name ''Tools & Apps tiles'' -Group Startup' 'Complete-CafeTimingOperation -Id $script:DashboardDpiControlsTimingId -Outcome ''Success'''
+    $actionOriginal=Raw-Region '$script:DashboardActionTilesTimingId=Start-CafeTimingOperation -Type ''Local'' -Name ''Dashboard action tiles'' -Group Later' 'Complete-CafeTimingOperation -Id $script:DashboardActionTilesTimingId -Outcome ''Success'''
+    $toolsOriginal=Raw-Region '$script:DashboardToolsTilesTimingId=Start-CafeTimingOperation -Type ''Local'' -Name ''Tools & Apps tiles'' -Group Later' 'Complete-CafeTimingOperation -Id $script:DashboardDpiControlsTimingId -Outcome ''Success'''
     $gridRows=@(foreach($row in $gridOriginal.Split("`n")){
         $line=$row.TrimEnd([char]13)
         if($line -ceq '$utilities.Controls.Add($toolsGrid)'){continue}
