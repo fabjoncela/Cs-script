@@ -40,7 +40,7 @@ function Observe-Diagnostic($Commands,[string]$Phase,[bool]$Serial){
     $start.Stop()
     foreach($key in $Commands.Keys){
         $r=$results[$key]
-        if($r.Status -cne 'Success'){$script:observedFailure=$true}
+        if($r.Status -cnotin @('Success','SuccessWithStderr')){$script:observedFailure=$true}
         Write-Host ("{0} {1} {2} {3}ms" -f $Phase,$key,$r.Status,$r.Milliseconds)
     }
     Write-Host ("{0} Total {1}ms" -f $Phase,$start.ElapsedMilliseconds)
@@ -52,7 +52,7 @@ try{
     if($first -ceq 'Parallel'){Observe-Original $metadata 'MetadataCold'}
     if($first -ceq 'Instrumented'){$null=Observe-Diagnostic $metadata 'MetadataInstrumentedCold' $false}
     $serial=Observe-Diagnostic $metadata 'MetadataSerial' $true
-    foreach($key in $metadata.Keys){if($serial[$key].Status -cne 'Success'){throw 'Serial read refused.'}}
+    foreach($key in $metadata.Keys){if($serial[$key].Status -cnotin @('Success','SuccessWithStderr')){throw 'Serial read refused.'}}
     $run=$serial.Run.Output | ConvertFrom-Json -ErrorAction Stop
     $artifact=$serial.Artifact.Output | ConvertFrom-Json -ErrorAction Stop
     $jobs=($serial.Jobs.Output | ConvertFrom-Json -ErrorAction Stop).jobs
@@ -65,7 +65,7 @@ try{
     $stage='Download'
     $dir=Join-Path $env:RUNNER_TEMP ('CafeHomeReadDiagnostic-'+[guid]::NewGuid().ToString('N'))
     $null=[IO.Directory]::CreateDirectory($dir)
-    $null=& $gh run download $approval.runId --repo "github.com/$repo" --name cafe-github-runtime-review-not-for-install --dir $dir 2>&1
+    $saved=$ErrorActionPreference;$ErrorActionPreference='Continue';try{$null=& $gh run download $approval.runId --repo "github.com/$repo" --name cafe-github-runtime-review-not-for-install --dir $dir 2>&1}finally{$ErrorActionPreference=$saved}
     if($LASTEXITCODE -ne 0){throw 'Download refused.'}
     $names=@('cafe-home-runtime.manifest.json','cafe-home-runtime.zip','runtime-proof.jsonl')
     $limits=@(8KB,16MB,4MB);$files=@{}
@@ -96,7 +96,7 @@ try{
     if($first -ceq 'Parallel'){Observe-Original $proof 'ProofCold'}
     if($first -ceq 'Instrumented'){$null=Observe-Diagnostic $proof 'ProofInstrumentedCold' $false}
     $serial=Observe-Diagnostic $proof 'ProofSerial' $true
-    foreach($key in $proof.Keys){if($serial[$key].Status -cne 'Success'){throw 'Serial proof refused.'}}
+    foreach($key in $proof.Keys){if($serial[$key].Status -cnotin @('Success','SuccessWithStderr')){throw 'Serial proof refused.'}}
     $null=Observe-Diagnostic $proof 'ProofInstrumented' $false
     Observe-Original $proof 'ProofWarm'
     Write-Host 'Exact historical read diagnostic completed; no publication authority.'

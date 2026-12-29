@@ -37,12 +37,16 @@ run, attempt, unique artifact digest and three file hashes. They do not read a
 protected publication receipt, enter a production environment, invoke the
 publisher, or write to GitHub. Only current exact main, original owner and
 first-attempt explicit dispatch can reach the Windows jobs. Three independent
-hosted jobs start with unchanged parallel, instrumented parallel, or serial
-native runspaces; each then repeats the parallel stages after validated serial
+hosted jobs start with unchanged parallel, instrumented parallel, or direct parent-runspace serial
+native reads; each then repeats the parallel stages after validated serial
 metadata, exact files and proof reads. The diagnostic copy preserves the
 original native call but returns only a fixed stage/status and elapsed time to
 the log; native output is held in memory, never logged. A native exit/stderr or
-transport refusal is not an established cause of the previous failure. The
+transport refusal is not an established cause of the previous failure. The direct comparator captures redirected WinPS native stderr in memory and
+distinguishes successful native exits with stderr from nonzero exits; the
+original child Stop-on-stream semantics remain unchanged. A 45-second wait
+can request stop but is not a guaranteed process deadline; the hosted job
+timeout is the outer bound. The
 unchanged parent batch reports only success/refusal; instrumented sibling
 results are diagnostic rather than publish authority. No release/activation
 code or Core/Home publisher behavior changes. Run the offline

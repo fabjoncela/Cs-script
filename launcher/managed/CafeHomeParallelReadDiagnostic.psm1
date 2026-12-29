@@ -21,6 +21,33 @@ function Invoke-CafeHomeDiagnosticReads([string]$Gh,[Collections.IDictionary]$Co
         if($proof){$expected=if($key -ceq 'ManifestProof'){'cafe-home-runtime.manifest.json'}else{'cafe-home-runtime.zip'}; $proof=([IO.Path]::GetFileName($a[2]) -ceq $expected -and [IO.Path]::GetFileName($a[4]) -ceq 'runtime-proof.jsonl' -and [IO.Path]::GetDirectoryName($a[2]) -ceq [IO.Path]::GetDirectoryName($a[4]))}
         if(-not ($api -or $proof)){throw 'Diagnostic command rejected.'}
     }
+    # Native calls in the current parent runspace, synchronously. Redirect
+    # stderr into memory (never print it); WinPS can represent benign native
+    # stderr as ErrorRecords when redirected, so classify those separately
+    # rather than applying the child Stop-on-stream semantics.
+    if($Serial){
+        $answer=@{}
+        foreach($key in $Commands.Keys){
+            $watch=[Diagnostics.Stopwatch]::StartNew()
+            $status='InvocationError';$output=@()
+            try{
+                $saved=$ErrorActionPreference
+                $ErrorActionPreference='Continue'
+                $priorVar=Get-Variable LASTEXITCODE -Scope Global -ErrorAction SilentlyContinue;$hadPrior=$null -ne $priorVar;$priorExit=if($hadPrior){$priorVar.Value}else{$null}
+                $global:LASTEXITCODE=$null
+                try{$a=[string[]]$Commands[$key];$captured=@(& $Gh @a 2>&1)}
+                finally{$exit=$global:LASTEXITCODE;$ErrorActionPreference=$saved;if($hadPrior){$global:LASTEXITCODE=$priorExit}else{Remove-Variable LASTEXITCODE -Scope Global -ErrorAction SilentlyContinue}}
+                $errors=@($captured | Where-Object {$_ -is [Management.Automation.ErrorRecord]})
+                $ordinary=@($captured | Where-Object {$_ -isnot [Management.Automation.ErrorRecord]})
+                if($null -eq $exit -or @($errors | Where-Object {$_.FullyQualifiedErrorId -notmatch '^NativeCommandError'}).Count -or @($ordinary | Where-Object {$_ -isnot [string]}).Count){$status='InvocationError'}
+                elseif($exit -ne 0){$status='NativeExitNonzero'}
+                else{$output=$ordinary;$status=if($errors.Count){'SuccessWithStderr'}else{'Success'}}
+            }catch{$status='InvocationError';$output=@()}
+            finally{$watch.Stop()}
+            $answer[$key]=[pscustomobject]@{Status=$status;Milliseconds=[int][math]::Min(300000,$watch.ElapsedMilliseconds);Output=$output}
+        }
+        return $answer
+    }
     $worker={
         param([string]$Exe,[string[]]$Arguments)
         $ErrorActionPreference='Stop'
@@ -41,7 +68,7 @@ function Invoke-CafeHomeDiagnosticReads([string]$Gh,[Collections.IDictionary]$Co
         $status='InvocationError';$output=@();$duration=$null
         try{
             if($null -eq $slot.Invocation){$status='LaunchRefused'}
-            elseif(-not $slot.Invocation.AsyncWaitHandle.WaitOne(45000)){$status='Deadline';$slot.Shell.Stop()}
+            elseif(-not $slot.Invocation.AsyncWaitHandle.WaitOne(45000)){$status='DeadlineObserved';$slot.Shell.Stop()}
             else{
                 $result=@($slot.Shell.EndInvoke($slot.Invocation))
                 if($slot.Shell.HadErrors){$status='NativeStderrOrStreamError'}
@@ -49,7 +76,7 @@ function Invoke-CafeHomeDiagnosticReads([string]$Gh,[Collections.IDictionary]$Co
                 elseif($result[0].Status -cnotin @('Success','NativeExitNonzero','NativeStderrOrStreamError','InvocationError')){$status='OutputShapeRejected'}
                 else{$status=$result[0].Status;$duration=$result[0].Milliseconds;if($status -ceq 'Success'){$output=@($result[0].Output)}}
             }
-        }catch{if($status -cne 'Deadline'){$status='InvocationError'}}
+        }catch{if($status -cne 'DeadlineObserved'){$status='InvocationError'}}
         finally{$slot.Watch.Stop();$slot.Shell.Dispose();$slot.Disposed=$true}
         if($null -eq $duration){$duration=[int][math]::Min(300000,$slot.Watch.ElapsedMilliseconds)}
         $answer[$slot.Key]=[pscustomobject]@{Status=$status;Milliseconds=$duration;Output=$output}
@@ -63,9 +90,9 @@ function Invoke-CafeHomeDiagnosticReads([string]$Gh,[Collections.IDictionary]$Co
                 $null=$ps.AddScript($worker.ToString()).AddArgument($Gh).AddArgument([string[]]$Commands[$key])
                 $slot.Invocation=$ps.BeginInvoke()
             }catch{}
-            if($Serial){Finish-Slot $slot}
+
         }
-        if(-not $Serial){foreach($slot in $active){Finish-Slot $slot}}
+        foreach($slot in $active){Finish-Slot $slot}
         return $answer
     }finally{
         foreach($slot in $active){if(-not $slot.Disposed){Finish-Slot $slot}}
