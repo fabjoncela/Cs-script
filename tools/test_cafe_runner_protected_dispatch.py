@@ -150,6 +150,35 @@ class ContinuationFixture(RecoveryFixture):
         return super().request(path,data,public=public,missing=missing)
 
 
+class DraftReadRecoveryFixture(ContinuationFixture):
+    def __init__(self):
+        super().__init__()
+        self.read_failed=dict(self.previous,id=d.DRAFT_READ_FAILED_RUN,head_sha=d.DRAFT_READ_FAILED_SOURCE,
+                              created_at="2026-12-29T00:33:40Z",updated_at="2026-12-29T00:34:01Z")
+        self.own["total_count"]=4
+        self.own["workflow_runs"].append(copy.deepcopy(self.read_failed))
+        self.all_own=copy.deepcopy(self.own)
+        self.read_jobs=copy.deepcopy(self.jobs)
+        self.read_jobs["jobs"][0].update(id=d.DRAFT_READ_FAILED_JOB,run_id=d.DRAFT_READ_FAILED_RUN,
+            head_sha=d.DRAFT_READ_FAILED_SOURCE,started_at="2026-12-29T00:33:48Z",completed_at="2026-12-29T00:34:00Z")
+        self.read_blobs=dict(d.DRAFT_READ_FAILED_BLOBS)
+        self.read_compare={"status":"ahead","merge_base_commit":{"sha":d.DRAFT_READ_FAILED_SOURCE}}
+        self.read_log=b"synthetic fixture only: Runner dispatch refused: provider-read"
+        self.draft=d.DRAFT_VISIBILITY_UNAVAILABLE
+        self.releases.pop()
+    def fixed_history_log(self,job):
+        if job==d.DRAFT_READ_FAILED_JOB:return self.read_log
+        return super().fixed_history_log(job)
+    def request(self,path,data=None,*,public=False,missing=False):
+        if path==f"actions/runs/{d.DRAFT_READ_FAILED_RUN}":return self.read_failed
+        if path==f"actions/runs/{d.DRAFT_READ_FAILED_RUN}/attempts/1/jobs?per_page=100":return self.read_jobs
+        if path.startswith("compare/"+d.DRAFT_READ_FAILED_SOURCE+"..."):return self.read_compare
+        if path.startswith("contents/") and path.endswith("?ref="+d.DRAFT_READ_FAILED_SOURCE):
+            name=path.removeprefix("contents/").split("?ref=",1)[0]
+            return {"type":"file","path":name,"sha":self.read_blobs[name]}
+        return super().request(path,data,public=public,missing=missing)
+
+
 class DispatchTests(unittest.TestCase):
     def setUp(self):
         self.e = {"GITHUB_ACTIONS":"true","RUNNER_ENVIRONMENT":"github-hosted","GITHUB_REPOSITORY":d.REPO,
@@ -311,6 +340,63 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(d.RECOVERY_RUN,52413777578);self.assertEqual(d.FAILED_PUBLISH_RUN,52413818344)
         self.assertEqual(d.CONTINUATION_DRAFT,501645908)
         self.assertEqual(d.PUBLISH_LOG_SHA,"07b5a1d0dd61c81de17e8cc406a53290703503d3a6489e8ed4fde1a5e6dcfec2")
+
+    def test_exact_403_classification_for_auth_numeric_draft_get_only(self):
+        api=d.Api("x"*32)
+        target=f"releases/{d.CONTINUATION_DRAFT}"
+        error=d.urllib.error.HTTPError("https://example.invalid",403,"closed",{},None)
+        with patch.object(api.opener,"open",side_effect=error):
+            self.assertIs(api.request(target,missing=True),d.DRAFT_VISIBILITY_UNAVAILABLE)
+            for path,kwargs in ((target,{}),(target,{"public":True}),
+                    (target,{"public":True,"missing":True}),(target,{"data":{}}),
+                    ("git/ref/tags/"+d.TARGET_TAG,{"missing":True}),
+                    ("releases/1",{"missing":True}),("releases/latest",{})):
+                with self.subTest(path=path,kwargs=kwargs),self.assertRaises(d.Refused):
+                    api.request(path,**kwargs)
+        for status in (401,429,500):
+            with patch.object(api.opener,"open",side_effect=d.urllib.error.HTTPError(
+                    "https://example.invalid",status,"closed",{},None)),self.assertRaises(d.Refused):
+                api.request(target,missing=True)
+
+    def test_exact_draft_read_recovery(self):
+        def pins(a):
+            return dict(self.continuation_pins(a),DRAFT_READ_FAILED_LOG_BYTES=len(a.read_log),
+                        DRAFT_READ_FAILED_LOG_SHA=hashlib.sha256(a.read_log).hexdigest())
+        env=dict(self.e,CAFE_RUNNER_CONTINUATION_FAILED_PUBLISH_RUN=str(d.FAILED_PUBLISH_RUN),
+                 CAFE_RUNNER_DRAFT_READ_FAILED_RUN=str(d.DRAFT_READ_FAILED_RUN))
+        a=DraftReadRecoveryFixture()
+        with patch.multiple(d,**pins(a)):d.dispatch(a,SOURCE,env)
+        self.assertEqual(len(a.writes),1)
+        self.assertEqual(a.writes[0][0],"actions/workflows/"+d.WORKFLOW+"/dispatches")
+        self.assertEqual(a.writes[0][1]["inputs"],{"expected_publisher_source":SOURCE,
+            "receipt_sha256":d.RECEIPT,"continuation_failed_publish_run":str(d.FAILED_PUBLISH_RUN)})
+        edits=(
+            lambda a,e:e.pop("CAFE_RUNNER_DRAFT_READ_FAILED_RUN"),
+            lambda a,e:e.update(CAFE_RUNNER_DRAFT_READ_FAILED_RUN="123"),
+            lambda a,e:e.pop("CAFE_RUNNER_CONTINUATION_FAILED_PUBLISH_RUN"),
+            lambda a,e:a.own.update(total_count=5),lambda a,e:a.all_own.update(total_count=5),
+            lambda a,e:a.own["workflow_runs"][3].update(id=d.DRAFT_READ_FAILED_RUN+1),
+            lambda a,e:a.all_own["workflow_runs"][3].update(run_attempt=2),
+            lambda a,e:a.read_failed.update(conclusion="success"),lambda a,e:a.read_compare.update(status="diverged"),
+            lambda a,e:a.read_jobs["jobs"][0].update(id=d.DRAFT_READ_FAILED_JOB+1),
+            lambda a,e:a.read_jobs["jobs"][0]["steps"][2].update(conclusion="success"),
+            lambda a,e:a.read_blobs.update({next(iter(a.read_blobs)):"0"*40}),
+            lambda a,e:setattr(a,"read_log",b"protected workflow dispatch acknowledged"),
+            lambda a,e:setattr(a,"draft",{"id":d.CONTINUATION_DRAFT,"assets":[{}]}),
+            lambda a,e:a.releases.append({"id":d.CONTINUATION_DRAFT,"tag_name":d.TARGET_TAG}),
+            lambda a,e:a.history.update(total_count=2),lambda a,e:a.full_history.update(total_count=2),
+            lambda a,e:a.env.update(can_admins_bypass=True))
+        for edit in edits:
+            a=DraftReadRecoveryFixture();e=dict(env);bound=pins(a);edit(a,e)
+            with patch.multiple(d,**bound),self.assertRaises(d.Refused):d.dispatch(a,SOURCE,e)
+            self.assertEqual(a.writes,[])
+        a=DraftReadRecoveryFixture();a.uncertain=True
+        with patch.multiple(d,**pins(a)):
+            with self.assertRaises(d.Refused):d.dispatch(a,SOURCE,env)
+            self.assertEqual(len(a.writes),1)
+            a.own["total_count"]=5
+            with self.assertRaises(d.Refused):d.dispatch(a,SOURCE,env)
+            self.assertEqual(len(a.writes),1)
 
     def test_continuation_uncertain_post_never_replayed(self):
         a=ContinuationFixture();a.uncertain=True
