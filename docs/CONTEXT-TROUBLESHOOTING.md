@@ -138,3 +138,28 @@ pin status, never raw bodies, logs, credentials or redirects. The original
 failed source is pinned for historical compare/content reads. Local fixtures
 do not establish hosted visibility; one separately reviewed actual run is
 required. This is diagnosis, not authorization to replay any prior dispatch.
+
+Actual hosted diagnostic [52537793595](https://github.com/fabjoncela/Cs-script/actions/runs/52537793595),
+job 162547449039 at exact source be92421fbe07a6f3b8d875224a6dd088a0454995,
+owner-dispatched attempt 1 completed successfully: all 33 other fixed JSON
+GETs returned HTTP 200 with expected root, all three masked historical
+logs matched their byte pins, and only the fixed authenticated numeric
+draft GET returned HTTP 403. Owner readback independently found original
+draft 501645908 still pristine and .17 immutable Latest. The old dispatcher
+recognized 404 but not 403; its failure was before its sole POST.
+
+The source-only correction classifies only this exact authenticated GET
+403 as a distinct visibility-unavailable sentinel, never absence or draft
+admission. A contradictory visible inventory, any wrong/nonempty draft,
+other path or status, unknown run history, or altered proof still refuses.
+The exact one-shot fourth-request input is
+`continuation_failed_publish_run=52413818344` together with
+`draft_read_failed_run=52417855621`. It independently checks the exact
+third failed dispatcher/job/source/steps and masked log byte pin; a new
+attempt requires exactly the three known historical owner runs, one current
+genuine owner run, and exactly the original failed child. No generic
+retry lane is introduced. The unchanged protected publisher repeats the
+complete exact pristine draft/inventory read with its separately authorized
+contents-write token before any upload, requires independent retained proof
+and fresh genuine reviewer at each mutation, and never creates another
+tag/draft. No release flags, secrets or assets were changed by this review.
