@@ -14641,22 +14641,12 @@ function Start-CafeInitialProfileRefresh {
 function Complete-CafeInitialProfileRefresh {
     if(-not $form.Enabled){return}
     if($script:StartupProfileJob.State -notin @('Completed','Failed','Stopped')){
-        if(-not $script:StartupProfileDeadlineUtc -or [datetime]::UtcNow -lt $script:StartupProfileDeadlineUtc){return}
-        $script:StartupProfileInvalid=$true
+        if([datetime]::UtcNow -lt $script:StartupProfileDeadlineUtc){return}
         try{Stop-Job $script:StartupProfileJob -ErrorAction SilentlyContinue}catch{}
-        $script:ProfileRefreshStatus['FabMode']='LocalFallback';Set-CafeCloudReadSourceDisplay LocalFallback
-        $script:StartupProfileTimer.Stop();$script:StartupProfileTimer.Dispose()
-        try{Remove-Job $script:StartupProfileJob -Force}catch{}
-        Remove-Variable StartupProfileJob -Scope Script -ErrorAction SilentlyContinue
-        Complete-CafeTimingOperation $script:InitialProfileRefreshTimingId Failed
-        Set-CafeProfileStartupControlsReady;Complete-CafeStartupPart $true
-        return
     }
     $script:StartupProfileTimer.Stop();$script:StartupProfileTimer.Dispose()
     try{
         if($script:StartupProfileInvalid -or $script:SelectedProfile -cne 'FabMode' -or $script:PendingSync['FabMode'] -or (Get-CafeStartupProfileToken) -cne $script:StartupProfileToken){
-            if($script:PendingSync['FabMode']){$script:ProfileRefreshStatus['FabMode']='LocalPending'}
-            elseif($script:ProfileRefreshStatus['FabMode'] -eq 'Checking'){$script:ProfileRefreshStatus['FabMode']='LocalFallback'}
             Complete-CafeTimingOperation $script:InitialProfileRefreshTimingId Skipped;return
         }
         $snapshot=Receive-Job $script:StartupProfileJob -ErrorAction Stop
