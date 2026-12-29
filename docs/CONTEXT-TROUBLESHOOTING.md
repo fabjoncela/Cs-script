@@ -198,3 +198,14 @@ production binary, real Runner registry key, live PC or backend change.
 A separate new owner acceptance must retain the same immutable receipts
 and full test sequence; never rerun the failed job or infer full
 acceptance from earlier partial PASS observations.
+
+The unrelated readiness PR CI run 52541807477 failed because the historic
+real .16 -> .17 updater fixture required .17 to remain Latest after the
+approved immutable .18 publication. Its corrected test verifies historical
+immutable .17 independently, then admits only the currently exact reviewed
+.17 or .18 Latest identity, immutable metadata, canonical executable
+asset ID, size, digest and manifest. It exercises the actual .16 updater
+to this exact destination, with the existing both-view, missing-key and
+foreign-route checks. Latest must still match before and after the run.
+Unknown versions and mismatches fail closed. This is not a substitute
+for the separate .17 -> .18 protected publication acceptance.
