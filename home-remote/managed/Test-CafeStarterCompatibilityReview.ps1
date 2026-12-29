@@ -25,6 +25,7 @@ Assert-Refused $reqStart $v2 $v2 @('StableStarterStateV2') 'RequiredCapabilityUn
 Assert-Refused $v2 $v2 $v1 $policy 'StableRollbackStateUnsupported'
 Assert-Refused $v1 $v2 $v2 $policy 'StableRollbackStateUnsupported'
 Assert-Refused $v2 $v2 $v2 @('StartAgentV1') 'RequiredCapabilityUnavailable'
+Assert-Refused $v2 $v2 $v2 'StableStarterStateV2' 'PriorPolicyUnsupported'
 Assert-Refused $v2 $v2 $v2 @('Unknown') 'PriorPolicyUnsupported'
 Assert-Refused $v2 $v2 $v2 @('StartAgentV1','StableStarterStateV2') 'PriorPolicyUnsupported'
 Assert-Refused $v2 $v2 $v2 @('StableStarterStateV2','StableStarterStateV2') 'PriorPolicyUnsupported'
