@@ -33,3 +33,59 @@
 First isolated policy slice: [review-only compatibility proposal](CafeStarterCompatibilityReview.psm1) accepts a bounded closed canonical JSON descriptor (schema 1, reviewed protocol V1, state schemas 1/2, sorted unique known capabilities). It negotiates exact schema 2 and the supported intersection across Starter, candidate and retained rollback Controller constrained by the reviewed prior policy. A raw V1 rollback reader refuses. CompatibleProposalOnly is not evidence of identity, consent, proof or authorization; even a malformed or forged caller cannot use this pure function to mint authority. StableStarterStateV2 represents schema support, not Start permission. The prior reviewed policy input for a future transition must separately admit this schema; a legacy record must never be treated as granting it by default. No production imports, independent epoch, protected identity transition implementation, signing authority, live state, updater behavior or package change. Run [WinPS 5.1 pure fixtures](Test-CafeStarterCompatibilityReview.ps1); bind the exact proposal into a future authenticated transition only after separate review. Review and test each later slice before adding it to the existing authenticated closure.
 
 Second review-only slice: the same policy module compares a held-current claim and proposed next stable identity claim in a strict compact closed JSON format. It requires exact predecessor claim hash, expected next Controller image/source/release pins, stable owner/root/pair/issuer and a single forward generation, a strictly newer Controller release, unchanged logical Starter state-inventory digest, exact held descriptor hashes, and the existing deterministic compatibility result including a stable retained rollback reader. Neither pins nor claims authenticate themselves; expected pin values must eventually come from the separately verified bridge, not arbitrary input. This comparison intentionally does not read or verify DPAPI, create an issuer, verify actual release proof, migrate state, select a rollback, access any backend, or emit an authorization. Its only successful status is `ConsistentProposalAnchorUnavailable`. Existing DPAPI Controller rebind records prove local consistency only, and the old scoped Start/quit epoch or private Serve challenge is for one-shot Start, not an independent Controller generation anchor. The independent authenticated monotonic anchor remains a missing prerequisite: no runtime integration or rollback resistance claim until independently verified. [WinPS fixtures](Test-CafeStarterTransitionConsistencyReview.ps1) cover mismatched identity/pin/inventory, malformed claims and digest, replay/skipped/overflow generation, non-increasing release, authorization widening and legacy rollback refusal. A postcommit rollback is a separate future authenticated policy, not an allowed downgrade in this forward comparison.
+
+## Independent epoch design prerequisite (plan only)
+
+The existing private Home server has a single active pairing and existing
+Starter registration/one-shot Start state. Pair/revoke may rotate the device
+digest and remove scoped Starter authority. The scoped Start barrier, fresh
+private Serve challenge and read-only owner observation are not Controller
+rotation epochs and must not be repurposed as one. A new counter inside the
+ordinary Home dashboard database or a DPAPI file on Windows can be restored
+with its backup and is not independently monotonic.
+
+Before adding any writer or production authority, design and independently
+review a separate durable append-only server transition ledger with its own
+restore domain excluded from routine Home database restores. Keep the ledger
+private and narrowly scoped to stable Starter/Controller maintenance. Key each
+record to authenticated owner, exact current pairing generation, stable
+cryptographic issuer and canonical installation identity; authenticate exact
+held controller proof plus actual default-No local owner consent or an
+explicitly admitted maintenance policy. Never treat an opaque random issuer
+identifier, caller-provided pins, legacy proof, or DPAPI alone as authorization.
+Specify the issuer enrollment/key lifecycle, authenticated owner route and
+proof-of-possession separately before accepting a first ledger row. No new
+endpoint, key, secret or authority is approved by this plan.
+
+A committed transition must use an atomic compare-and-set against exact current
+epoch, predecessor receipt digest and Controller image, with verified candidate
+proof, logical Starter inventory digest and deterministic negotiated schema and
+capabilities. Bind the exact owner-approved intent to one durable operation ID;
+identical genuine retries return its original immutable receipt, whereas
+different contents or stale predecessor refuse. A lost acknowledgement is
+resolved by reading the actual committed ledger receipt, never replaying a
+migration or assuming it failed. Retain predecessor evidence; rollback is a
+separate exact authenticated transition to a compatible retained reader with a
+new forward epoch, preserving high-water and consumption records. Never
+restore an old epoch or revive an armed Start.
+
+Pair rotation/revoke must durably tombstone the old issuer/pair generation
+before admitting a new pairing. If the Home database and ledger cannot be
+committed atomically together, mismatched/partial state is Unknown and blocks
+authorization until exact read-only recovery; do not reset, bypass or infer
+authority. No backward compatibility fallback may use the old pair, recreate
+enrollment, send a Start request, or mutate ordinary Home pairing/task state
+as part of this maintenance operation.
+
+Threat boundary: this separate restore domain can reject restored Windows
+state and ordinary Home database restoration only if the independent server
+ledger's continuity and authenticated current pairing remain intact. It does
+not prove resistance to Ubuntu root compromise, whole-server/disk restore,
+or simultaneous rollback of every witness. That stronger claim requires an
+external independently authenticated monotonic witness/restore detection,
+otherwise fail closed. Specify and test the actual backup/restore boundaries,
+one-shot authentication, duplicate/conflicting operations, interrupted
+cross-database tombstone, stale and missing ledger, pair/issuer mismatch,
+rollback and recovery before implementation or live conversion. Reuse the
+existing scoped private owner route and exact release proof only when their
+separately reviewed semantics actually cover the new maintenance operation.
