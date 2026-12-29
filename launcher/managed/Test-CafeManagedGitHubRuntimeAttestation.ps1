@@ -271,6 +271,22 @@ try{
     $policy=& $m {param($v) Get-CafeGitHubRuntimePolicy 'Home' $v '2025.01.01.1' ('1'*40)} $next
     $built=& $m {param($a,$b,$p,$v) Assert-CafeRuntimeInventory $a $b $p $v} $manifest $zip $policy $next
     $candidateBat=[Text.Encoding]::UTF8.GetString($built['cafe.bat'])
+    # Independently regenerate the exact admitted route from raw source and
+    # fixed reviewed policy. No broad removal of new helper/Agent/pin bytes.
+    $durableDir=Join-Path $repo 'launcher\control-center'
+    $durablePolicy='{"schema":1,"status":"IndependentHolderAdmitted","holderSha256":"fd156646cc4a6ccdf9da7b035fc09d390bcfa4b37720e89ba7750c4f12290914","holderBytes":64087,"holderSource":"c4954054a9a7faa28c5ea3e59f1b5911a585e16e","proofSha256":"0d8b968ca009886f8c45c3c160883379ca578be792308e357d881e44cb3c5633","proofBytes":11221}'
+    $durableTemplate=[IO.File]::ReadAllText((Join-Path $durableDir 'CafeCenterDurableStatusLaunchReview.Template.ps1'))
+    $rawAgent=[IO.File]::ReadAllBytes((Join-Path $repo 'home-remote\HomeRemote.ps1'))
+    $rawBat=[IO.File]::ReadAllBytes($sourceBat)
+    $durableModule=Import-Module (Join-Path $durableDir 'CafeCenterDurableStatusLaunchTransformReview.psm1') -Force -PassThru
+    try{
+        $durable=& $durableModule {param($b,$a,$p,$t) Add-CafeCenterDurableRouteTransformationReview $b $a $p $t} $rawBat $rawAgent $durablePolicy $durableTemplate
+        if(-not $durable.Applied){throw 'Expected exact Home-only durable route.'}
+        $expectedHomeText=[Text.Encoding]::UTF8.GetString($durable.Bat)
+        $agentText=[Text.Encoding]::UTF8.GetString($built['HomeRemote.ps1'])
+        if($agentText -cne [Text.Encoding]::UTF8.GetString($durable.Agent)){throw 'Home Agent changed outside exact dual route.'}
+        if($newCoreText.Contains('CAFE_ATTESTED_DURABLE_CENTER_ROUTE_V1') -or $expectedHomeText -cnotmatch 'CAFE_ATTESTED_DURABLE_CENTER_ROUTE_V1'){throw 'Durable route family boundary differs.'}
+    }finally{Remove-Module $durableModule}
     $sourceText=[IO.File]::ReadAllText($sourceBat)
     $restored=(Undo-ExactStartupWorker $candidateBat Home).Replace('# CAFE_RELEASE='+$next,('# CAFE_RELEASE='+$fixtures.Home.Version))
     Reject {Undo-ExactStartupWorker ($candidateBat.Replace('ShowWindow(window,4)','ShowWindow(window,5)')) Home} 'changed native FC visual bytes'
@@ -283,9 +299,11 @@ try{
     $strip='(?ms)'+[regex]::Escape($begin)+'\r\n.*?^'+[regex]::Escape($end)+'\r\n'
     $diffMarker=($begin+([string][char]13+[string][char]10))
     if([regex]::Matches($restored,$strip).Count -ne 1 -or
-       [regex]::Replace($restored,$strip,$diffMarker) -cne $sourceText){
-        throw 'Home build changed outside the release version and fixed Settings payload.'
+       [regex]::Replace($restored,$strip,$diffMarker) -cne $expectedHomeText){
+        throw 'Home build changed outside the release version, exact dual durable route and fixed Settings payload.'
     }
+    $tamperedRoute=$restored.Replace('if(Open-CafeCenterDurableStatusHolderReview){return}','if($false){return}')
+    if([regex]::Replace($tamperedRoute,$strip,$diffMarker) -ceq $expectedHomeText){throw 'Changed normal route hook accepted.'}
     foreach($definition in @('Show-CafeManagedHomeStarterSettings','Invoke-CafeManagedHomeStarterMaintenance','Invoke-CafeManagedStarterLocalRetirement')){
         if($candidateBat -cnotmatch ('(?m)^function '+[regex]::Escape($definition)+'\b')){throw "Missing packaged Settings method: $definition"}
     }
@@ -463,6 +481,8 @@ try{
         foreach($leaf in @('home-remote/managed/CafeManagedHomeStarterSettings.ps1',
                            'launcher/managed/CafeManagedStartupProfileWorker.ps1',
                            'launcher/managed/CafeManagedFcSplash.cs',
+                           'launcher/control-center/CafeCenterDurableStatusLaunchReview.Template.ps1',
+                           'launcher/control-center/CafeCenterDurableStatusLaunchTransformReview.psm1',
                            'launcher/managed/CafeCoreLazyToolsTemplate.txt',
                            'home-remote/start-broker-review/Open-CafeHomeStarterPilotSettings.ps1')){
             $copy=Join-Path $fakeSource $leaf
