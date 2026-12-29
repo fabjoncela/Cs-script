@@ -12,7 +12,7 @@ if($RetainedController266Review){
     # Exact published-source counterpart to held .26.6 controller resource,
     # and exact combined #424/#427/#433 runtime consumer byte pin. No caller-selected source.
     if((Get-FileHash -LiteralPath $Source).Hash.ToLowerInvariant() -cne '1885ceaf5447e7d4884f3a68f1b3b2a96d5e6849aa5cc8db52d3d5762690af14' -or
-       (Get-FileHash -LiteralPath $AgentSource).Hash.ToLowerInvariant() -cne 'ec9f66bda7ac9de315b3d377f35a48973c66b71151fcfe00594ee16c5b043c98'){throw 'Retained .26.6 or candidate agent source digest changed.'}
+       (Get-FileHash -LiteralPath $AgentSource).Hash.ToLowerInvariant() -cne '0c117120fe77dad215ebb29fef7ec2f424f78ac51f69bfc935067fe154fa11a4'){throw 'Retained .26.6 or candidate agent source digest changed.'}
 }
 # Execute the exact remote discovery worker string from the actual controller
 # source under a separate native runspace. Only inert fixture modules supply
