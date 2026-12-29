@@ -158,6 +158,7 @@ using System.Net;
 using System.Text.RegularExpressions;
 using System.Text;
 using System.Threading;
+using System.Runtime.InteropServices;
 
 public sealed class CafeLauncherUpdateBackgroundWorker : BackgroundWorker {
     private readonly string uri;
@@ -406,6 +407,77 @@ public static class CafeTimingTrace {
         string path = Regex.Replace(uri.AbsolutePath, @"(?i)/[0-9]{6,}(?=/|$)", "/[id]");
         path = Regex.Replace(path, @"(?i)/[0-9a-f]{32,}(?=/|$)", "/[id]");
         return uri.Host + path;
+    }
+}
+// Window-local Shell grouping only. Never supply a relaunch command or set process identity.
+public static class CafeBar {
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PropertyKey {
+        public Guid Format; public uint Id;
+        public PropertyKey(uint id) { Format = new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"); Id = id; }
+    }
+    [StructLayout(LayoutKind.Explicit, Size=24)]
+    private struct PropertyValue {
+        [FieldOffset(0)] public ushort Type;
+        [FieldOffset(8)] public IntPtr Pointer;
+        [FieldOffset(8)] public short Boolean;
+    }
+    [ComImport, Guid("886d8eeb-8cf2-4446-8d02-cdba1dbdcf99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface PropertyStore {
+        [PreserveSig] int GetCount(out uint count);
+        [PreserveSig] int GetAt(uint index, out PropertyKey key);
+        [PreserveSig] int GetValue(ref PropertyKey key, out PropertyValue value);
+        [PreserveSig] int SetValue(ref PropertyKey key, ref PropertyValue value);
+        [PreserveSig] int Commit();
+    }
+    [DllImport("shell32.dll")] private static extern int SHGetPropertyStoreForWindow(IntPtr window, ref Guid iid, out PropertyStore store);
+    [DllImport("ole32.dll")] private static extern int PropVariantClear(ref PropertyValue value);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
+    [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr window, uint relation);
+    [DllImport("kernel32.dll")] private static extern uint GetCurrentProcessId();
+
+    private static bool IsEmpty(PropertyStore store, PropertyKey key) {
+        PropertyValue value = new PropertyValue();
+        try { return store.GetValue(ref key, out value) == 0 && value.Type == 0; }
+        finally { PropVariantClear(ref value); }
+    }
+
+    // Clear runs on HandleDestroyed while the native HWND still exists.
+    // Refuse foreign windows and pre-existing properties; failure is cosmetic only.
+    public static bool Set(IntPtr window, bool test, bool clear) {
+        PropertyStore store = null;
+        PropertyKey appId = new PropertyKey(5), pin = new PropertyKey(9);
+        PropertyValue value = new PropertyValue(), currentPin = new PropertyValue(), empty = new PropertyValue();
+        bool pinInstalled = false, idInstalled = false;
+        try {
+            uint pid;
+            if (window == IntPtr.Zero || GetWindowThreadProcessId(window, out pid) == 0 ||
+                pid != GetCurrentProcessId() || (!clear && GetWindow(window, 4) != IntPtr.Zero)) return false;
+            Guid iid = typeof(PropertyStore).GUID;
+            if (SHGetPropertyStoreForWindow(window, ref iid, out store) != 0 || store == null) return false;
+            string identity = test ? "Cafe.FC.Test" : "Cafe.FC";
+            if (clear) {
+                if (store.GetValue(ref appId, out value) != 0 || value.Type != 31 ||
+                    Marshal.PtrToStringUni(value.Pointer) != identity ||
+                    store.GetValue(ref pin, out currentPin) != 0 || currentPin.Type != 11 || currentPin.Boolean != -1) return false;
+                return store.SetValue(ref appId, ref empty) == 0 && store.SetValue(ref pin, ref empty) == 0;
+            }
+            if (!IsEmpty(store, appId) || !IsEmpty(store, pin)) return false;
+            // PreventPinning must precede the ID, since there is no verified relaunch shortcut.
+            PropertyValue preventPinning = new PropertyValue { Type = 11, Boolean = -1 };
+            pinInstalled = store.SetValue(ref pin, ref preventPinning) == 0;
+            if (!pinInstalled) return false;
+            value = new PropertyValue { Type = 31, Pointer = Marshal.StringToCoTaskMemUni(identity) };
+            idInstalled = store.SetValue(ref appId, ref value) == 0;
+            return idInstalled;
+        } catch { return false; }
+        finally {
+            if (pinInstalled && !idInstalled && store != null)
+                try { store.SetValue(ref pin, ref empty); } catch {}
+            try { PropVariantClear(ref value); } catch {}
+            try { PropVariantClear(ref currentPin); } catch {}
+            if (store != null) try { Marshal.ReleaseComObject(store); } catch {}
+        }
     }
 }
 '@
