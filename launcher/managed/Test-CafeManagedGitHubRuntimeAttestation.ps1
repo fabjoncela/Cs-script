@@ -61,7 +61,7 @@ function Undo-ExactCoreLazyTools([string]$Text,[ValidateSet('Core','Home')][stri
     }
     $remove=[ordered]@{};$remove[$expect]=$actionOriginal;$remove[$state]=$gridOriginal;$remove[('# '+$Family+' Tools controls constructed on first tab selection.')]=$toolsOriginal
     $remove[$lf+"`tif(`$script:CafeCoreToolsBuilding -and -not `$EditProfile){`$script:CafeCoreToolsOwned.Add(`$button)}"]=''
-    foreach($key in $remove.Keys){if([regex]::Matches($Text,[regex]::Escape($key)).Count -ne 1){throw 'Exact Core lazy Tools bytes or multiplicity differs.'};$Text=$Text.Replace($key,$remove[$key])}
+    foreach($key in $remove.Keys){$matches=[regex]::Matches($Text,[regex]::Escape($key)).Count;if($matches -ne 1){throw ('Exact Core lazy Tools bytes or multiplicity differs: '+$matches+' matches for '+$key.Substring(0,[Math]::Min(120,$key.Length)))};$Text=$Text.Replace($key,$remove[$key])}
     return $Text
 }
 # Independently reconstruct exact Core Settings transform. This reverses
