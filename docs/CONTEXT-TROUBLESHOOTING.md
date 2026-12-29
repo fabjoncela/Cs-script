@@ -117,3 +117,24 @@ Managed Core/Home loading art is inserted only into the exact attested runtime p
 The desktop entry must verify the selected runtime, hold its protected desktop lease and validate its PowerShell payload before execution. Do not move proof or route verification behind the visible window. The controller now reuses the already read verified BAT text rather than parsing the same payload twice; it records bounded local startup stages without credentials or profile contents.
 
 The first FabMode profile refresh is read-only network work dispatched after the window becomes visible. Its isolated worker receives only the profile identity/configuration needed for the fixed backend/mirror endpoints and returns a verified snapshot, never writes local profile settings or opens approval dialogs. The UI thread verifies source and revision again and applies only when the selected profile, pending edits, cache timestamp and request state remain unchanged. A new action, local edit, profile change or stale revision discards the delayed result; ordinary actions still obtain their own fresh verified data. Preserve the offline cached profile and normal revision-rollback confirmation. Native PowerShell 5.1 fixtures simulate delayed backend reads, mirror fallback, stale data, edits and external cache changes. This is reviewed source behavior, not yet a measured production launch or published release.
+
+### Runner exact hosted provider-read diagnostic (review only)
+
+The exact owner continuation dispatcher 52417855621 failed with the closed
+`provider-read` category before reaching its sole dispatch call. Actual
+provider readback found no new child, exact original-source tag, the preserved
+pristine draft 501645908 (zero assets), and immutable .17 Latest. Both enable
+flags are disarmed. Owner-local independent provider reads passed, but that
+credential context does not reproduce the hosted Actions token.
+
+The separate [manual diagnostic workflow](../.github/workflows/web-runner-provider-read-diagnostic.yml)
+uses the same hosted contents-read/actions-write permission shape solely to
+observe identical fixed GET paths with the job's ordinary token; it has no
+publisher/approval/release mutation path or protected secret. It requires
+exact owner/main/first-attempt identity, current source input and a fixed
+confirmation. The [diagnostic script](../tools/cafe_runner_dispatch_read_diagnostic.py)
+reports only closed HTTP status/JSON root labels and exact fixed masked-log
+pin status, never raw bodies, logs, credentials or redirects. The original
+failed source is pinned for historical compare/content reads. Local fixtures
+do not establish hosted visibility; one separately reviewed actual run is
+required. This is diagnosis, not authorization to replay any prior dispatch.
