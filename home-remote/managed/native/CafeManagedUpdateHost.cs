@@ -257,6 +257,10 @@ namespace CafeLauncher.HomeController {
                 string system = Environment.SystemDirectory;
                 string powerShell = Path.Combine(system, @"WindowsPowerShell\v1.0\powershell.exe");
                 ValidateExistingPath(powerShell, false);
+#if !CAFE_FIXTURE
+                // Art-only, after native resource and entry-path admission.
+                if (operation == "HomeDesktop") { try { CafeHomeNativeEarlySplash.Start(); } catch { } }
+#endif
 
                 string target = Path.Combine(local, ".cafe-home-controller-" + Guid.NewGuid().ToString("N"));
                 if (Directory.Exists(target) || File.Exists(target)) return 70;
@@ -316,12 +320,18 @@ namespace CafeLauncher.HomeController {
                 if (operation == "HomeStatus" && bootClock.ElapsedMilliseconds >= StatusDeadlineMs) return 75;
                 using (Process child = Process.Start(start)) {
                     if (child == null) return 70;
+#if !CAFE_FIXTURE
+                    if (operation == "HomeDesktop") { try { CafeHomeNativeEarlySplash.BindChild(child); } catch { } }
+#endif
                     if (operation == "HomeStatus") return ReadStatusChild(child, bootClock);
                     child.WaitForExit();
                     return child.ExitCode;
                 }
             } catch { return 70; }
             finally {
+#if !CAFE_FIXTURE
+                if (operation == "HomeDesktop") { try { CafeHomeNativeEarlySplash.Cancel(); } catch { } }
+#endif
                 foreach (FileStream handle in handles) handle.Dispose();
                 foreach (string file in ownedFiles) {
                     try { File.Delete(file); }
