@@ -316,7 +316,7 @@ function Add-AttestedCoreLazyToolsTab {
         if($finish -le $at -or $finish -gt $text.Length){throw 'Core Tools region order differs.'}
         return $text.Substring($at,$finish-$at)
     }
-    $g=Get-ExactToolsRegion '$toolsGrid=New-Object System.Windows.Forms.TableLayoutPanel' '$toolsGrid.Controls.Add($script:ToolsFlow,0,1)'
+    $g=Get-ExactToolsRegion '$toolsGrid=New-Object System.Windows.Forms.TableLayoutPanel' '$utilities.Controls.Add($toolsGrid)'
     $a=Get-ExactToolsRegion '$script:DashboardActionTilesTimingId=Start-CafeTimingOperation -Type ''Local'' -Name ''Dashboard action tiles'' -Group Later' 'Complete-CafeTimingOperation -Id $script:DashboardActionTilesTimingId -Outcome ''Success'''
     $t=Get-ExactToolsRegion '$script:DashboardToolsTilesTimingId=Start-CafeTimingOperation -Type ''Local'' -Name ''Tools & Apps tiles'' -Group Later' 'Complete-CafeTimingOperation -Id $script:DashboardDpiControlsTimingId -Outcome ''Success'''
     if([regex]::Matches($a,'(?m)^New-Tile ').Count -ne 7 -or [regex]::Matches($t,'(?m)^New-Tile ').Count -ne 6){throw 'Unexpected Core Tools action inventory.'}
