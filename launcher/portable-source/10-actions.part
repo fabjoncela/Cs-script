@@ -1572,9 +1572,7 @@ function Invoke-GraphicsOnly {
         if(-not (Confirm-LocalProfileApply -ProfileName $ModeName -Source $cloudSnapshot.Source)){return}
         $preset=$cloudSnapshot.Graphics
     }else{
-        $localPath=Join-Path $env:LOCALAPPDATA ('CafeLauncher\graphics-cache\'+$ModeName+'.json')
-        if(-not (Confirm-CS2GraphicsPresetUse -ModeName $ModeName -Path $localPath)){throw 'Apply Graphics canceled; current cloud preset could not be verified.'}
-        $preset=Get-ProfileGraphicsPreset -ProfileName $ModeName -Canonical
+        throw ('Apply Graphics stopped: current backend graphics data could not be verified for '+$ModeName+'.')
     }
     Invoke-CafeGraphicsPresetCore -ModeName $ModeName -Preset $preset -ModulePath $modulePath | Out-Null
     } catch {
