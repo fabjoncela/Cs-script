@@ -208,3 +208,16 @@ Any future owner observation requires separate independent retained-artifact
 admission and genuine local consent. The build-only artifact is not permission
 to run Stage or alter Starter state. No hosted build or owner acceptance is
 claimed by this source review.
+### Closed deferral diagnostics (source only)
+
+The first attended 29.3/26.6 read-only observer returned exit 71 without
+establishing preservation or transition authority. Its original protocol
+collapsed all deferral stages. The reviewed diagnostic-only successor retains
+exit 71 and every original owner/idle/attestation/lease/freshness gate, but
+returns one exact bounded stage after the code (OldStatus, HeldBoot, consent,
+or a Local/Final closed evidence category). Unknown or malformed inputs never
+echo arbitrary text; no paths, IDs, secrets, exceptions, response bodies or
+hashes are emitted. Success and refusal semantics remain unchanged. Native
+and adapter pure fixtures exercise every allowed stage, wrong exit/code,
+multiline, case, unknown and multi-output rejection. This is not a retry,
+deployment or owner consent.

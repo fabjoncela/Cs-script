@@ -3,16 +3,38 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue';$WarningPreference='SilentlyContinue'
 if($args.Count){exit 64}
+function Get-StarterPreservationDeferredStage($Value,[bool]$Final){
+    # Closed diagnostic only. Never return arbitrary strings, arrays, exception
+    # text, hashes, identities, paths or backend response details.
+    $phase=if($Final){'Final'}else{'Local'}
+    $known=@('NativeBootUnavailableNoAuthority','NativeOwnerUnavailableNoAuthority','NativeBootChangedNoAuthority','NativeFenceUnavailableNoAuthority','NativeControllerChangedNoAuthority','NativeQuiescenceUnavailableNoAuthority','NativeEvidenceUnavailableNoAuthority','NoAuthority','InventoryRefused','PublicEvidenceRefused','ProtectedEvidenceRefused','EvidenceChanged','EvidenceUnavailable','BackendObservationUnavailableNoAuthority','NativeQuiescenceSeedRejected','NativeQuiescenceAgentGateUnavailable','NativeQuiescenceRecoveryMarkerGateRefused','NativeQuiescenceBrokerGateRefused','NativeQuiescenceTaskPresent','NativeQuiescenceTaskUnknown','NativeQuiescenceMigrationGateRefused')
+    $category=if($Value -is [string] -and $Value -cin $known){$Value}else{'Unknown'}
+    return ('StarterPreservationDeferredNoAuthority:'+$phase+$category)
+}
+function Test-StarterPreservationDeferredStage($Value){
+    return ($Value -is [string] -and $Value -cin @('StarterPreservationDeferredNoAuthority:OldStatus','StarterPreservationDeferredNoAuthority:HeldBoot','StarterPreservationDeferredNoAuthority:ConsentDeclined','StarterPreservationDeferredNoAuthority:ConsentMalformed','StarterPreservationDeferredNoAuthority:LocalNativeBootUnavailableNoAuthority','StarterPreservationDeferredNoAuthority:LocalNativeOwnerUnavailableNoAuthority','StarterPreservationDeferredNoAuthority:LocalNativeBootChangedNoAuthority','StarterPreservationDeferredNoAuthority:LocalNativeFenceUnavailableNoAuthority','StarterPreservationDeferredNoAuthority:LocalNativeControllerChangedNoAuthority','StarterPreservationDeferredNoAuthority:LocalNativeQuiescenceUnavailableNoAuthority','StarterPreservationDeferredNoAuthority:LocalNativeEvidenceUnavailableNoAuthority','StarterPreservationDeferredNoAuthority:LocalNoAuthority','StarterPreservationDeferredNoAuthority:LocalInventoryRefused','StarterPreservationDeferredNoAuthority:LocalPublicEvidenceRefused','StarterPreservationDeferredNoAuthority:LocalProtectedEvidenceRefused','StarterPreservationDeferredNoAuthority:LocalEvidenceChanged','StarterPreservationDeferredNoAuthority:LocalEvidenceUnavailable','StarterPreservationDeferredNoAuthority:LocalBackendObservationUnavailableNoAuthority','StarterPreservationDeferredNoAuthority:FinalNativeBootUnavailableNoAuthority','StarterPreservationDeferredNoAuthority:FinalNativeOwnerUnavailableNoAuthority','StarterPreservationDeferredNoAuthority:FinalNativeBootChangedNoAuthority','StarterPreservationDeferredNoAuthority:FinalNativeFenceUnavailableNoAuthority','StarterPreservationDeferredNoAuthority:FinalNativeControllerChangedNoAuthority','StarterPreservationDeferredNoAuthority:FinalNativeQuiescenceUnavailableNoAuthority','StarterPreservationDeferredNoAuthority:FinalNativeEvidenceUnavailableNoAuthority','StarterPreservationDeferredNoAuthority:FinalNoAuthority','StarterPreservationDeferredNoAuthority:FinalInventoryRefused','StarterPreservationDeferredNoAuthority:FinalPublicEvidenceRefused','StarterPreservationDeferredNoAuthority:FinalProtectedEvidenceRefused','StarterPreservationDeferredNoAuthority:FinalEvidenceChanged','StarterPreservationDeferredNoAuthority:FinalEvidenceUnavailable','StarterPreservationDeferredNoAuthority:FinalBackendObservationUnavailableNoAuthority','StarterPreservationDeferredNoAuthority:LocalUnknown','StarterPreservationDeferredNoAuthority:FinalUnknown','StarterPreservationDeferredNoAuthority:OldStatusHomeStatusUnavailable','StarterPreservationDeferredNoAuthority:OldStatusHomeRecoveryRequired','StarterPreservationDeferredNoAuthority:OldStatusHomeRouteChanged','StarterPreservationDeferredNoAuthority:OldStatusHomeStateChanged','StarterPreservationDeferredNoAuthority:OldStatusVersionMismatch','StarterPreservationDeferredNoAuthority:HeldBootNotAuthorized','StarterPreservationDeferredNoAuthority:HeldBootRecoveryRequired','StarterPreservationDeferredNoAuthority:HeldBootNoGitHubEnrollment','StarterPreservationDeferredNoAuthority:HeldBootStartupRouteChanged','StarterPreservationDeferredNoAuthority:HeldBootRuntimeNotVerified','StarterPreservationDeferredNoAuthority:LocalNativeQuiescenceSeedRejected','StarterPreservationDeferredNoAuthority:LocalNativeQuiescenceAgentGateUnavailable','StarterPreservationDeferredNoAuthority:LocalNativeQuiescenceRecoveryMarkerGateRefused','StarterPreservationDeferredNoAuthority:LocalNativeQuiescenceBrokerGateRefused','StarterPreservationDeferredNoAuthority:LocalNativeQuiescenceTaskPresent','StarterPreservationDeferredNoAuthority:LocalNativeQuiescenceTaskUnknown','StarterPreservationDeferredNoAuthority:LocalNativeQuiescenceMigrationGateRefused','StarterPreservationDeferredNoAuthority:FinalNativeQuiescenceSeedRejected','StarterPreservationDeferredNoAuthority:FinalNativeQuiescenceAgentGateUnavailable','StarterPreservationDeferredNoAuthority:FinalNativeQuiescenceRecoveryMarkerGateRefused','StarterPreservationDeferredNoAuthority:FinalNativeQuiescenceBrokerGateRefused','StarterPreservationDeferredNoAuthority:FinalNativeQuiescenceTaskPresent','StarterPreservationDeferredNoAuthority:FinalNativeQuiescenceTaskUnknown','StarterPreservationDeferredNoAuthority:FinalNativeQuiescenceMigrationGateRefused'))
+}
+function Get-StarterPreservationAdmissionStage([string]$Gate,$Value){
+    $reason='OldStatus'
+    if($Gate -ceq 'OldStatus'){
+        if($Value -is [string] -and $Value -cin @('HomeStatusUnavailable','HomeRecoveryRequired','HomeRouteChanged','HomeStateChanged','VersionMismatch')){$reason+=$Value}
+    }elseif($Gate -ceq 'HeldBoot'){
+        $reason='HeldBoot'
+        if($Value -is [string] -and $Value -cin @('NotAuthorized','RecoveryRequired','NoGitHubEnrollment','StartupRouteChanged','RuntimeNotVerified')){$reason+=$Value}
+    }
+    return ('StarterPreservationDeferredNoAuthority:'+$reason)
+}
 function Invoke-StarterPreservationObservationSequence($Boot,[scriptblock]$Observe,[scriptblock]$Confirm){
     # Internal exact fixed observer wiring only. No caller-supplied argv,
     # interactive command, mutation or permission is admitted by this helper.
     $first=& $Observe $Boot $false
-    if($first -isnot [string] -or $first -cne 'LocalNativeEvidenceVerifiedNoAuthority'){return 'StarterPreservationDeferredNoAuthority'}
+    if($first -isnot [string] -or $first -cne 'LocalNativeEvidenceVerifiedNoAuthority'){return (Get-StarterPreservationDeferredStage $first $false)}
     $approved=& $Confirm
-    if($approved -isnot [bool] -or -not $approved){return 'StarterPreservationDeferredNoAuthority'}
+    if($approved -isnot [bool]){return 'StarterPreservationDeferredNoAuthority:ConsentMalformed'}
+    if(-not $approved){return 'StarterPreservationDeferredNoAuthority:ConsentDeclined'}
     $final=& $Observe $Boot $true
     if($final -is [string] -and $final -ceq 'StarterPreservationPreflightOnly'){return $final}
-    return 'StarterPreservationDeferredNoAuthority'
+    return (Get-StarterPreservationDeferredStage $final $true)
 }
 function Invoke-StarterPreservationObserver {
     $leases=[Collections.Generic.List[IO.FileStream]]::new();$boot=$null
@@ -59,12 +81,15 @@ function Invoke-StarterPreservationObserver {
         function Get-CafeCenterExactDigest([IO.FileStream]$h,[int]$max){& $review {param($f,$m) Get-CafeDormantEvidenceHash $f 1 $m} $h $max}
         $status=Read-CafeCenterFixedHomeStatusProcess $held $controller
         $old=ConvertFrom-CafeCenterHomeStatusReceipt $status $controller
-        if(-not $old -or $old.Status -cne 'HomeRuntimeVerified' -or $old.Version -cne '2026.12.29.3'){return 'StarterPreservationDeferredNoAuthority'}
+        if(-not $old -or $old.Status -cne 'HomeRuntimeVerified' -or $old.Version -cne '2026.12.29.3'){
+            $oldCategory=if($old -and $old.Status -ceq 'HomeRuntimeVerified'){'VersionMismatch'}elseif($old){$old.Status}else{$null}
+            return (Get-StarterPreservationAdmissionStage 'OldStatus' $oldCategory)
+        }
         # Do not create a handoff lock or recovery state. An active old tray
         # holding the handoff is a refusal, never stopped by this host.
         $boot=Open-CafeCommittedGitHubHomeAtSignIn -PairedUserSid $owner -AuthenticatedControllerSha256 $controller -InspectOnly -ExistingHandoffOnly
         if($boot -is [string] -or $boot.Status -cne 'BootRuntimeVerifiedHeld' -or $boot.Slot.Version -cne '2026.12.29.3' -or
-           $boot.Slot.SourceSha -cne '9449bd0b6ad65732d6f50f78c50e031477f6afef' -or $boot.Slot.LauncherSha256 -cne $old.LauncherDigest){return 'StarterPreservationDeferredNoAuthority'}
+           $boot.Slot.SourceSha -cne '9449bd0b6ad65732d6f50f78c50e031477f6afef' -or $boot.Slot.LauncherSha256 -cne $old.LauncherDigest){return (Get-StarterPreservationAdmissionStage 'HeldBoot' $boot)}
         $observe={param($b,[bool]$read) & $review {param($boot,$read) Invoke-CafeDormantPreservationOwnerPreflight $boot -ReadBackend:$read} $b $read}.GetNewClosure()
         $confirm={
             Add-Type -AssemblyName System.Windows.Forms
@@ -79,5 +104,5 @@ function Invoke-StarterPreservationObserver {
 }
 $result=Invoke-StarterPreservationObserver
 if($result -ceq 'StarterPreservationPreflightOnly'){[Console]::WriteLine($result);exit 0}
-if($result -ceq 'StarterPreservationDeferredNoAuthority'){[Console]::WriteLine($result);exit 71}
+if(Test-StarterPreservationDeferredStage $result){[Console]::WriteLine($result);exit 71}
 [Console]::WriteLine('StarterPreservationRefusedNoAuthority');exit 72
