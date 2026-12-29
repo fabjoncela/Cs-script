@@ -19,7 +19,7 @@ CafeLauncher provides a Windows setup launcher for CS2 internet cafes, an offici
 | Managed Home controller | [2026.12.27.4](https://github.com/fabjoncela/Cs-script/actions/runs/52159865318) | Verified build-only |
 | Home Starter | [2026.12.24.1](https://github.com/fabjoncela/Cs-script/actions/runs/51655118764) | Verified build-only |
 | Cafe Control Center | [2026.12.24.20](https://github.com/fabjoncela/Cs-script/actions/runs/51668786514) | Verified build-only |
-| Web Runner | [0.7.17](https://github.com/fabjoncela/Cs-script/releases/tag/cafelauncher-web-runner-v0.7.17) | Published release |
+| Web Runner | [0.7.18](https://github.com/fabjoncela/Cs-script/releases/tag/cafelauncher-web-runner-v0.7.18) | Published release |
 
 Published rows report GitHub's release and asset metadata, not a fresh installation check. Build-only rows link successful tagged workflows that verified their artifact proof; they do not mean the component was published, installed, or activated. Versions are independent per component.
 <!-- END GENERATED COMPONENT VERSIONS -->
