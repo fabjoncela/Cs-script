@@ -880,6 +880,7 @@ foreach($dashboardHelper in @('New-CafeRoundedPath','Update-CafeDashboardRounded
 $form=$null
 try {
     $script:CafeLauncherTestMode=$false
+    $script:CafeStartupShell=$null
     Invoke-Expression $psSource.Substring($dashboardStart,$dashboardEnd-$dashboardStart)
     # This synthetic legacy Settings fixture is not the installed Windows account route.
     function Test-CafeManagedHomeLifecycleGuard {return $false}
