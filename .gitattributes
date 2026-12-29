@@ -22,3 +22,4 @@ launcher/control-center/CafeCenterIndependentActiveSelectionReview.psm1 text eol
 launcher/portable-source/*.part -text whitespace=cr-at-eol,-blank-at-eof
 # GitHub device-flow literal retains exact WinPS5.1 here-string bytes.
 shared-features/GitHubDeviceFlowWorker.cs -text whitespace=cr-at-eol
+shared-features/NvidiaLowLatencyHelper.ps1 -text whitespace=cr-at-eol

@@ -170,6 +170,7 @@ using System.Net;
 using System.Text.RegularExpressions;
 using System.Text;
 using System.Threading;
+using System.Runtime.InteropServices;
 
 public sealed class CafeLauncherUpdateBackgroundWorker : BackgroundWorker {
     private readonly string uri;
@@ -418,6 +419,77 @@ public static class CafeTimingTrace {
         string path = Regex.Replace(uri.AbsolutePath, @"(?i)/[0-9]{6,}(?=/|$)", "/[id]");
         path = Regex.Replace(path, @"(?i)/[0-9a-f]{32,}(?=/|$)", "/[id]");
         return uri.Host + path;
+    }
+}
+// Window-local Shell grouping only. Never supply a relaunch command or set process identity.
+public static class CafeBar {
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PropertyKey {
+        public Guid Format; public uint Id;
+        public PropertyKey(uint id) { Format = new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"); Id = id; }
+    }
+    [StructLayout(LayoutKind.Explicit, Size=24)]
+    private struct PropertyValue {
+        [FieldOffset(0)] public ushort Type;
+        [FieldOffset(8)] public IntPtr Pointer;
+        [FieldOffset(8)] public short Boolean;
+    }
+    [ComImport, Guid("886d8eeb-8cf2-4446-8d02-cdba1dbdcf99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface PropertyStore {
+        [PreserveSig] int GetCount(out uint count);
+        [PreserveSig] int GetAt(uint index, out PropertyKey key);
+        [PreserveSig] int GetValue(ref PropertyKey key, out PropertyValue value);
+        [PreserveSig] int SetValue(ref PropertyKey key, ref PropertyValue value);
+        [PreserveSig] int Commit();
+    }
+    [DllImport("shell32.dll")] private static extern int SHGetPropertyStoreForWindow(IntPtr window, ref Guid iid, out PropertyStore store);
+    [DllImport("ole32.dll")] private static extern int PropVariantClear(ref PropertyValue value);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
+    [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr window, uint relation);
+    [DllImport("kernel32.dll")] private static extern uint GetCurrentProcessId();
+
+    private static bool IsEmpty(PropertyStore store, PropertyKey key) {
+        PropertyValue value = new PropertyValue();
+        try { return store.GetValue(ref key, out value) == 0 && value.Type == 0; }
+        finally { PropVariantClear(ref value); }
+    }
+
+    // Clear runs on HandleDestroyed while the native HWND still exists.
+    // Refuse foreign windows and pre-existing properties; failure is cosmetic only.
+    public static bool Set(IntPtr window, bool test, bool clear) {
+        PropertyStore store = null;
+        PropertyKey appId = new PropertyKey(5), pin = new PropertyKey(9);
+        PropertyValue value = new PropertyValue(), currentPin = new PropertyValue(), empty = new PropertyValue();
+        bool pinInstalled = false, idInstalled = false;
+        try {
+            uint pid;
+            if (window == IntPtr.Zero || GetWindowThreadProcessId(window, out pid) == 0 ||
+                pid != GetCurrentProcessId() || (!clear && GetWindow(window, 4) != IntPtr.Zero)) return false;
+            Guid iid = typeof(PropertyStore).GUID;
+            if (SHGetPropertyStoreForWindow(window, ref iid, out store) != 0 || store == null) return false;
+            string identity = test ? "Cafe.FC.Test" : "Cafe.FC";
+            if (clear) {
+                if (store.GetValue(ref appId, out value) != 0 || value.Type != 31 ||
+                    Marshal.PtrToStringUni(value.Pointer) != identity ||
+                    store.GetValue(ref pin, out currentPin) != 0 || currentPin.Type != 11 || currentPin.Boolean != -1) return false;
+                return store.SetValue(ref appId, ref empty) == 0 && store.SetValue(ref pin, ref empty) == 0;
+            }
+            if (!IsEmpty(store, appId) || !IsEmpty(store, pin)) return false;
+            // PreventPinning must precede the ID, since there is no verified relaunch shortcut.
+            PropertyValue preventPinning = new PropertyValue { Type = 11, Boolean = -1 };
+            pinInstalled = store.SetValue(ref pin, ref preventPinning) == 0;
+            if (!pinInstalled) return false;
+            value = new PropertyValue { Type = 31, Pointer = Marshal.StringToCoTaskMemUni(identity) };
+            idInstalled = store.SetValue(ref appId, ref value) == 0;
+            return idInstalled;
+        } catch { return false; }
+        finally {
+            if (pinInstalled && !idInstalled && store != null)
+                try { store.SetValue(ref pin, ref empty); } catch {}
+            try { PropVariantClear(ref value); } catch {}
+            try { PropVariantClear(ref currentPin); } catch {}
+            if (store != null) try { Marshal.ReleaseComObject(store); } catch {}
+        }
     }
 }
 '@
@@ -2885,165 +2957,7 @@ function Write-NvidiaCompatibilityScan {
 function Set-CafeCs2DriverLowLatencyUltra {
     $helperPath=Join-Path $env:TEMP ('CafeLauncher-LowLatency-'+[guid]::NewGuid().ToString('N')+'.ps1')
     $resultPath=[IO.Path]::ChangeExtension($helperPath,'.result')
-    $helper=@'
-param([Parameter(Mandatory=$true)][string]$ResultPath)
-$ErrorActionPreference='Stop'
-try {
-    Add-Type -TypeDefinition @"
-using System;
-using System.Runtime.InteropServices;
-
-public static class CafeLowLatencyNvApi {
-    [DllImport("nvapi64.dll", EntryPoint="nvapi_QueryInterface", CallingConvention=CallingConvention.Cdecl)]
-    private static extern IntPtr QueryInterface(uint id);
-
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int InitializeFn();
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int UnloadFn();
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int CreateSessionFn(out IntPtr session);
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int LoadSettingsFn(IntPtr session);
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int SaveSettingsFn(IntPtr session);
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int DestroySessionFn(IntPtr session);
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int FindApplicationFn(IntPtr session, [MarshalAs(UnmanagedType.LPWStr)] string appName, out IntPtr profile, ref DrsApplicationV4 app);
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int SetSettingNewFn(IntPtr session, IntPtr profile, IntPtr setting, uint reserved1, uint reserved2);
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int SetSettingLegacyFn(IntPtr session, IntPtr profile, IntPtr setting);
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int GetSettingNewFn(IntPtr session, IntPtr profile, uint settingId, IntPtr setting, ref uint reserved);
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int GetSettingLegacyFn(IntPtr session, IntPtr profile, uint settingId, IntPtr setting);
-
-    [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode, Pack=4)]
-    private struct DrsApplicationV4 {
-        public uint version;
-        public uint isPredefined;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst=2048)] public string appName;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst=2048)] public string userFriendlyName;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst=2048)] public string launcher;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst=2048)] public string fileInFolder;
-        public uint flags;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst=2048)] public string commandLine;
-    }
-
-    private const int SettingSize=12320;
-    private const int SettingIdOffset=4100;
-    private const int SettingTypeOffset=4104;
-    private const int SettingValueOffset=8220;
-    private const uint PreRenderedFramesId=0x007BA09E;
-    private const uint UltraLowLatencyEnableId=0x10835000;
-    private const uint UltraLowLatencyModeId=0x0005F543;
-
-    private static T Resolve<T>(uint id) where T:class {
-        IntPtr pointer=QueryInterface(id);
-        if(pointer==IntPtr.Zero) throw new Exception("NVAPI function 0x"+id.ToString("X8")+" is unavailable.");
-        return (T)(object)Marshal.GetDelegateForFunctionPointer(pointer,typeof(T));
-    }
-
-    private static IntPtr NewSetting(uint id, uint value) {
-        IntPtr p=Marshal.AllocHGlobal(SettingSize);
-        Marshal.Copy(new byte[SettingSize],0,p,SettingSize);
-        Marshal.WriteInt32(p,0,SettingSize | (1 << 16));
-        Marshal.WriteInt32(p,SettingIdOffset,unchecked((int)id));
-        Marshal.WriteInt32(p,SettingTypeOffset,0);
-        Marshal.WriteInt32(p,SettingValueOffset,unchecked((int)value));
-        return p;
-    }
-
-    private static int Set(IntPtr session, IntPtr profile, uint id, uint value) {
-        IntPtr p=NewSetting(id,value);
-        try {
-            IntPtr newer=QueryInterface(0x8A2CF5F5);
-            if(newer!=IntPtr.Zero) return ((SetSettingNewFn)Marshal.GetDelegateForFunctionPointer(newer,typeof(SetSettingNewFn)))(session,profile,p,0,0);
-            return Resolve<SetSettingLegacyFn>(0x577DD202)(session,profile,p);
-        } finally { Marshal.FreeHGlobal(p); }
-    }
-
-    private static uint Read(IntPtr session, IntPtr profile, uint id) {
-        IntPtr p=NewSetting(id,0);
-        try {
-            IntPtr newer=QueryInterface(0xEA99498D);
-            int status;
-            if(newer!=IntPtr.Zero) {
-                uint reserved=0;
-                status=((GetSettingNewFn)Marshal.GetDelegateForFunctionPointer(newer,typeof(GetSettingNewFn)))(session,profile,id,p,ref reserved);
-            } else {
-                status=Resolve<GetSettingLegacyFn>(0x73BF8338)(session,profile,id,p);
-            }
-            if(status!=0) throw new Exception("DRS_GetSetting(0x"+id.ToString("X8")+") returned NVAPI status "+status+".");
-            return unchecked((uint)Marshal.ReadInt32(p,SettingValueOffset));
-        } finally { Marshal.FreeHGlobal(p); }
-    }
-
-    private static IntPtr FindCs2Profile(IntPtr session) {
-        DrsApplicationV4 app=new DrsApplicationV4();
-        app.version=(uint)(Marshal.SizeOf(typeof(DrsApplicationV4)) | (4 << 16));
-        app.appName="cs2.exe";
-        app.userFriendlyName=""; app.launcher=""; app.fileInFolder=""; app.commandLine="";
-        IntPtr profile;
-        int status=Resolve<FindApplicationFn>(0xEEE566B2)(session,"cs2.exe",out profile,ref app);
-        if(status!=0 || profile==IntPtr.Zero) throw new Exception("Could not find the NVIDIA driver profile associated with cs2.exe (NVAPI status "+status+").");
-        return profile;
-    }
-
-    private static IntPtr OpenLoadedSession(out DestroySessionFn destroy) {
-        IntPtr session=IntPtr.Zero;
-        CreateSessionFn create=Resolve<CreateSessionFn>(0x0694D52E);
-        destroy=Resolve<DestroySessionFn>(0xDAD9CFF8);
-        int status=create(out session);
-        if(status!=0 || session==IntPtr.Zero) throw new Exception("DRS_CreateSession returned NVAPI status "+status+".");
-        status=Resolve<LoadSettingsFn>(0x375DBD6B)(session);
-        if(status!=0) { destroy(session); throw new Exception("DRS_LoadSettings returned NVAPI status "+status+"."); }
-        return session;
-    }
-
-    public static string ApplyUltraAndVerify() {
-        UnloadFn unload=null;
-        bool initialized=false;
-        IntPtr session=IntPtr.Zero;
-        DestroySessionFn destroy=null;
-        try {
-            int status=Resolve<InitializeFn>(0x0150E828)();
-            if(status!=0) throw new Exception("NvAPI_Initialize returned status "+status+".");
-            initialized=true;
-            unload=Resolve<UnloadFn>(0xD22BDD7E);
-            session=OpenLoadedSession(out destroy);
-            IntPtr profile=FindCs2Profile(session);
-            uint[] ids={PreRenderedFramesId,UltraLowLatencyEnableId,UltraLowLatencyModeId};
-            uint[] values={1,1,2};
-            bool anyChanged=false;
-            for(int i=0;i<ids.Length;i++) {
-                try {
-                    if(Read(session,profile,ids[i])==values[i]) continue;
-                } catch {}
-                status=Set(session,profile,ids[i],values[i]);
-                if(status!=0) throw new Exception("DRS_SetSetting(0x"+ids[i].ToString("X8")+") returned NVAPI status "+status+".");
-                anyChanged=true;
-            }
-            if(anyChanged) {
-                status=Resolve<SaveSettingsFn>(0xFCBC7E14)(session);
-                if(status!=0) throw new Exception("DRS_SaveSettings returned NVAPI status "+status+".");
-            }
-            destroy(session); session=IntPtr.Zero;
-            session=OpenLoadedSession(out destroy);
-            profile=FindCs2Profile(session);
-            for(int i=0;i<ids.Length;i++) {
-                uint actual=Read(session,profile,ids[i]);
-                if(actual!=values[i]) throw new Exception("Saved setting 0x"+ids[i].ToString("X8")+" read back as "+actual+", expected "+values[i]+".");
-            }
-            return anyChanged
-                ? "CS2 NVIDIA driver profile Low Latency Mode Ultra values were updated and persisted values were verified (pre-rendered frames=1, Ultra Low Latency enabled=1, mode=2)."
-                : "Already matched: CS2 NVIDIA driver profile Low Latency Mode Ultra was already set; no driver writes or profile save were needed (pre-rendered frames=1, Ultra Low Latency enabled=1, mode=2).";
-        } finally {
-            if(session!=IntPtr.Zero && destroy!=null) { try { destroy(session); } catch {} }
-            if(initialized && unload!=null) { try { unload(); } catch {} }
-        }
-    }
-}
-"@ -ErrorAction Stop
-    $result=[CafeLowLatencyNvApi]::ApplyUltraAndVerify()
-    [IO.File]::WriteAllText($ResultPath,"APPLIED`r`n$result",[Text.Encoding]::UTF8)
-    exit 0
-} catch {
-    [IO.File]::WriteAllText($ResultPath,"FAILED`r`n$($_.Exception.Message)",[Text.Encoding]::UTF8)
-    exit 1
-}
-'@
+    $helper=Expand-CafeFeatureSource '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'
     try {
         [IO.File]::WriteAllText($helperPath,$helper,[Text.Encoding]::UTF8)
         $arguments='-NoProfile -ExecutionPolicy Bypass -File "'+$helperPath+'" -ResultPath "'+$resultPath+'"'
@@ -13055,6 +12969,23 @@ $form.BackColor=$script:DashboardPalette.Background
 $form.ForeColor=$script:DashboardPalette.Text
 $form.Font=New-Object System.Drawing.Font('Segoe UI',10)
 $form.AutoScaleMode=[System.Windows.Forms.AutoScaleMode]::Font
+$cafeBarWitness=@{Handle=[IntPtr]::Zero;Test=[bool]$script:CafeLauncherTestMode}
+$form.Add_HandleCreated({
+    param($o)
+    try{
+        $h=$o.Handle
+        if($cafeBarWitness.Handle -eq $h){return}
+        $cafeBarWitness.Handle=[IntPtr]::Zero
+        if([CafeBar]::Set($h,$cafeBarWitness.Test,$false)){$cafeBarWitness.Handle=$h}
+    }catch{}
+}.GetNewClosure())
+$form.Add_HandleDestroyed({
+    param($o)
+    try{
+        $h=$cafeBarWitness.Handle;$cafeBarWitness.Handle=[IntPtr]::Zero
+        if($h -ne [IntPtr]::Zero -and $o.IsHandleCreated -and $o.Handle -eq $h){[void][CafeBar]::Set($h,$cafeBarWitness.Test,$true)}
+    }catch{}
+}.GetNewClosure())
 
 $script:SelectedProfile='FabMode'
 $script:SelectedProfileTitle=$null

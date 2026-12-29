@@ -20,6 +20,7 @@ FEATURES = {
     "New-CafeGraphicsHistoryWorker": ("GraphicsHistoryBackgroundWorker.cs",),
     "New-CafeProfileHistoryWorker": ("ProfileHistoryBackgroundWorker.cs",),
     "New-CafeGitHubDeviceFlowWorker": ("GitHubDeviceFlowWorker.cs",),
+    "Set-CafeCs2DriverLowLatencyUltra": ("NvidiaLowLatencyHelper.ps1",),
 }
 
 # Leave room for the existing portable-to-managed transition seed metadata.
@@ -37,14 +38,15 @@ def main():
     original = check_index(root) if args.check_index else check(root) if args.check else read_sources(root)
     text = original.decode("utf-8")
     for name, filenames in FEATURES.items():
-        if name == "New-CafeGitHubDeviceFlowWorker":
+        if name in ("New-CafeGitHubDeviceFlowWorker", "Set-CafeCs2DriverLowLatencyUltra"):
             # This extracted literal has exact CRLF and no final newline.
             source_bytes = (staged_blob(root, "shared-features/" + filenames[0], MAX_LAUNCHER_BYTES)
                             if args.check_index else (sources / filenames[0]).read_bytes())
             if (not source_bytes or source_bytes.endswith(b"\r\n") or b"\x00" in source_bytes
                     or b"\r" in source_bytes.replace(b"\r\n", b"")
                     or b"\n" in source_bytes.replace(b"\r\n", b"")):
-                raise ValueError("Invalid exact GitHub device-flow literal encoding")
+                raise ValueError("Invalid exact GitHub device-flow literal encoding" if name == "New-CafeGitHubDeviceFlowWorker"
+                                 else "Invalid exact NVIDIA low-latency helper literal encoding")
             source_bytes.decode("utf-8", errors="strict")
         elif args.check_index:
             source = "\0".join(staged_blob(root, "shared-features/" + filename, MAX_LAUNCHER_BYTES)
@@ -52,7 +54,7 @@ def main():
                                for filename in filenames)
         else:
             source = "\0".join((sources / filename).read_text(encoding="utf-8").rstrip() for filename in filenames)
-        if name != "New-CafeGitHubDeviceFlowWorker":
+        if name not in ("New-CafeGitHubDeviceFlowWorker", "Set-CafeCs2DriverLowLatencyUltra"):
             source_bytes = source.encode("utf-8")
         start = text.index(f"function {name} {{\r\n")
         end = text.index("\r\nfunction ", start)

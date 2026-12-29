@@ -41,6 +41,15 @@ request is added. Packed and canonical bytes must match in the working tree
 and index. Native construction tests do not start sign-in. The extraction
 reduced the raw BAT by 5,773 bytes; all portable and managed limits remain.
 
+The pre-existing optional NVIDIA low-latency helper script is likewise packed
+without changing its exact 8,953 CRLF bytes (no final newline), its invocation,
+arguments, timing or driver behavior. The canonical
+[helper](../shared-features/NvidiaLowLatencyHelper.ps1) is expanded only when
+the old action executes. Existing packing checks enforce working/index bytes;
+the native fixture expands and parses the script without invoking any driver
+code. This extraction saves another 5,834 BAT bytes without changing the
+999,139-byte cap.
+
 For version changes, the unique authoritative `# CAFE_RELEASE` line belongs to
 `01-bootstrap.part`. The existing automatic release workflow calculates its
 next marker using the previous/event Git BAT identity and existing date rules;
