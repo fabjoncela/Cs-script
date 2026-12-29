@@ -27,6 +27,7 @@ function Undo-ExactCoreLazyTools([string]$Text,[ValidateSet('Core','Home')][stri
     $toolsOriginal=Raw-Region '$script:DashboardToolsTilesTimingId=Start-CafeTimingOperation -Type ''Local'' -Name ''Tools & Apps tiles'' -Group Later' 'Complete-CafeTimingOperation -Id $script:DashboardDpiControlsTimingId -Outcome ''Success'''
     $gridRows=@(foreach($row in $gridOriginal.Split("`n")){
         $line=$row.TrimEnd([char]13)
+        if($line -ceq '$script:ToolsFlow=New-Object System.Windows.Forms.FlowLayoutPanel'){$line='$toolsFlow=New-Object System.Windows.Forms.FlowLayoutPanel'}
         if($line -ceq '$utilities.Controls.Add($toolsGrid)'){continue}
         if($line -ceq '$toolsGrid.Controls.Add((New-CafeLabel -Text ''TOOLS & APPLICATIONS   |   Separate from profiles'' -FontSize 13 -Strong),0,0)'){
             $line.Replace('New-CafeLabel','New-CafeCoreToolsLabel');continue
