@@ -505,3 +505,21 @@ source/log digest, exactly two dispatcher histories, absent target and zero
 publisher history, unchanged candidate receipt/source and genuine existing
 protected policy. No generic failed/uncertain replay, protected bypass or
 publication is introduced. See the protected route review for exact evidence.
+
+### Runner exact empty-draft continuation (review source, still disarmed)
+
+The
+reviewed pre-POST recovery dispatcher 52413777578 succeeded; its genuinely
+owner-approved bot publisher 52413818344 then refused an ambiguous inventory
+at the exact historical native source line after creating the original-source
+tag and pristine draft 501645908 (zero assets). No public .18 exists and .17
+remains immutable Latest. The explicit one-time continuation references only
+that failed child, exact prior/second dispatcher and child run, job, source,
+log and approval evidence, unchanged retained receipt and candidate lineage,
+exact current main and target tag. Contents-read dispatcher treats fixed
+private-draft visibility as incomplete evidence, never authority; the new
+protected child must independently positively admit the exact existing pristine
+numeric draft before first upload and receive a fresh genuine owner review.
+No deletion, recreation, generic replay, alternate credential, or automatic
+publication is introduced. Both production enable flags remain off until
+separate reviewed approval. See the [exact protected continuation review](../web-runner/retained-publisher/HOSTED-PROTECTED-ROUTE.md#exact-empty-draft-continuation-after-observed-protected-refusal-review-source) for exact scope.

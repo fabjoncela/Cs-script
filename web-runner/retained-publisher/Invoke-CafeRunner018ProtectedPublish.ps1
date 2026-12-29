@@ -16,6 +16,8 @@ foreach($key in $fixed.Keys){if([Environment]::GetEnvironmentVariable($key,'Proc
 if($env:GITHUB_SHA -cnotmatch '\A[a-f0-9]{40}\z' -or $env:GITHUB_SHA -cne $env:CAFE_RUNNER_EXPECTED_SOURCE -or
    $env:GITHUB_RUN_ID -cnotmatch '\A[1-9][0-9]{0,18}\z' -or -not $env:GH_TOKEN -or -not $env:CAFE_RUNNER_POLICY_READ_TOKEN -or
    $env:GH_TOKEN -ceq $env:CAFE_RUNNER_POLICY_READ_TOKEN){throw 'Exact protected Runner source/token prerequisites unavailable.'}
+$continuation=[string]$env:CAFE_RUNNER_CONTINUATION_FAILED_PUBLISH_RUN
+if($continuation -cnotin @('','52413818344')){throw 'Exact Runner continuation input refused.'}
 $repo=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
 $source=& git -C $repo rev-parse HEAD
 if($LASTEXITCODE -or $source -cne $env:GITHUB_SHA -or (& git -C $repo status --porcelain)){throw 'Exact protected Runner checkout differs.'}
@@ -82,7 +84,7 @@ try{
     # No write occurs before the native transaction independently re-reads
     # exact protected provider gate, actual owner review, immutable prior and
     # target absence. One invocation; no retry or recovery here.
-    $result=& $module {param($b,$run,$source,$read,$write) Invoke-CafeRunner018ProtectedTransaction $b $run $source $read $write} $bundle ([long]$env:GITHUB_RUN_ID) $env:GITHUB_SHA $policy $env:GH_TOKEN
+    $result=& $module {param($b,$run,$source,$read,$write,$continuation) Invoke-CafeRunner018ProtectedTransaction $b $run $source $read $write $continuation} $bundle ([long]$env:GITHUB_RUN_ID) $env:GITHUB_SHA $policy $env:GH_TOKEN $continuation
     if(-not $result -or $result.Status -cne 'ImmutableRunnerLatestReadbackVerified' -or
        ($result.ReleaseId -isnot [int] -and $result.ReleaseId -isnot [long]) -or $result.ReleaseId -le 0 -or
        $result.Source -cne '2df77962b8e6b7b1b349ca9014953e39a7f3c773' -or -not $result.Assets -or $result.Assets.Count -ne 3){throw 'Protected Runner transaction receipt unavailable.'}

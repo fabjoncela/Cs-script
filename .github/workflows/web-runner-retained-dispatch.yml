@@ -12,6 +12,11 @@ on:
         required: false
         type: string
         default: ''
+      continuation_failed_publish_run:
+        description: Fixed reviewed partial-publish run 52413818344 only; preserve exact pristine draft and tag
+        required: false
+        type: string
+        default: ''
 permissions:
   contents: read
 concurrency:
@@ -36,4 +41,5 @@ jobs:
           CAFE_RUNNER_DISPATCH_ENABLED: ${{ vars.CAFE_RUNNER_DISPATCH_ENABLED }}
           CAFE_RUNNER_DISPATCH_RECEIPT: ${{ inputs.receipt_sha256 }}
           CAFE_RUNNER_RECOVERY_FAILED_RUN: ${{ inputs.recovery_failed_run }}
+          CAFE_RUNNER_CONTINUATION_FAILED_PUBLISH_RUN: ${{ inputs.continuation_failed_publish_run }}
         run: python3 -B tools/cafe_runner_protected_dispatch.py

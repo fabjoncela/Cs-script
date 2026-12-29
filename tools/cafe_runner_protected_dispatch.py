@@ -32,6 +32,24 @@ CANDIDATE_BLOBS = {
     "web-runner/Build-WebRunner.ps1": "a6f10b652438632ab48dd57c10560cc1997a859d",
 }
 TARGET_TAG = "cafelauncher-web-runner-v0.7.18"
+# A second, separate exceptional lane for the exact actual partial transaction.
+# Preserve its own pristine draft and tag: never a generic replay/create/delete.
+RECOVERY_RUN = 52413777578
+RECOVERY_SOURCE = "cfcaed314b24f11dd67ec779273ef57afad10a2d"
+RECOVERY_JOB = 162132057494
+FAILED_PUBLISH_RUN = 52413818344
+FAILED_PUBLISH_JOB = 162132193494
+CONTINUATION_DRAFT = 501645908
+RECOVERY_LOG_BYTES = 16606
+RECOVERY_LOG_SHA = "3fab0d8b860706d9cae0ebc815cfdee808a34bff4e2c71a82f16eb0210f21a0e"
+PUBLISH_LOG_BYTES = 17653
+PUBLISH_LOG_SHA = "07b5a1d0dd61c81de17e8cc406a53290703503d3a6489e8ed4fde1a5e6dcfec2"
+RECOVERY_BLOBS = {
+    "tools/cafe_runner_protected_dispatch.py": "24ac4e075d0073d30f474637af8b3b2f52946f9f",
+    ".github/workflows/web-runner-retained-dispatch.yml": "1698353effb6666395e0327a2f38d84b1658199a",
+    ".github/workflows/web-runner-retained-publish.yml": "9273ec04becca65c70adb764a94a28d1eced7c7d",
+    "web-runner/retained-publisher/CafeRunnerNativePublisherReview.psm1": "5e63552af76c9ae727109cc15ac7d61ccfedb502",
+}
 
 
 
@@ -45,7 +63,7 @@ def need(ok, stage):
 
 
 def typed(row, **expected):
-    return type(row) is dict and all(type(row.get(k)) is type(v) and row[k] == v for k, v in expected.items())
+    return type(row) is dict and all(k in row and type(row[k]) is type(v) and row[k] == v for k, v in expected.items())
 
 
 def unique(pairs):
@@ -70,7 +88,7 @@ class Api:
         self.opener = urllib.request.build_opener(NoRedirect())
 
     def request(self, path, data=None, *, public=False, missing=False):
-        need(not missing or (data is None and not public and path == "git/ref/tags/" + TARGET_TAG), "unexpected-missing-read")
+        need(not missing or (data is None and not public and path in ("git/ref/tags/" + TARGET_TAG, f"releases/{CONTINUATION_DRAFT}")), "unexpected-missing-read")
         headers = {"Accept": "application/vnd.github+json", "User-Agent": "CafeRunner018Dispatcher", "X-GitHub-Api-Version": "2022-11-28"}
         if not public:
             headers["Authorization"] = "Bearer " + self.token
@@ -97,6 +115,12 @@ class Api:
             raise Refused("dispatch-response-uncertain" if method == "POST" else "provider-read") from None
 
     def prior_refusal_log(self):
+        return self.fixed_history_log(PRIOR_JOB)
+
+    def fixed_history_log(self, job):
+        # Callers may only select an internally pinned provider job identity.
+        lengths = {PRIOR_JOB: PRIOR_LOG_BYTES, RECOVERY_JOB: RECOVERY_LOG_BYTES, FAILED_PUBLISH_JOB: PUBLISH_LOG_BYTES}
+        need(type(job) is int and job in lengths, "prior-refusal-log-unavailable")
         # This dedicated, fixed official CLI GET may follow GitHub's signed log
         # download redirect; the general API redirect policy above is unchanged.
         # Reuse only this Actions job token, capture bytes in memory, and never
@@ -107,12 +131,12 @@ class Api:
             env.pop(alternate, None)
         try:
             result = subprocess.run(["gh", "api", "--hostname", "github.com", "--allow-escape-sequences",
-                                     f"repos/{REPO}/actions/jobs/{PRIOR_JOB}/logs"],
+                                     f"repos/{REPO}/actions/jobs/{job}/logs"],
                                     env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                     timeout=20, check=False)
         except (OSError, subprocess.SubprocessError):
             raise Refused("prior-refusal-log-unavailable") from None
-        need(result.returncode == 0 and len(result.stdout) == PRIOR_LOG_BYTES, "prior-refusal-log-unavailable")
+        need(result.returncode == 0 and len(result.stdout) == lengths[job], "prior-refusal-log-unavailable")
         return result.stdout
 
 
@@ -142,7 +166,7 @@ def prior_dispatch_row(row):
                  created_at="2026-12-28T23:52:27Z", updated_at="2026-12-28T23:54:16Z") and exact_owner(row)
 
 
-def verify_prior_refusal(api, previous, source):
+def verify_prior_refusal(api, previous, source, *, continuation=False):
     need(prior_dispatch_row(previous) and prior_dispatch_row(api.request(f"actions/runs/{PRIOR_RUN}")), "prior-refusal-run")
     jobs = api.request(f"actions/runs/{PRIOR_RUN}/attempts/1/jobs?per_page=100")
     need(typed(jobs, total_count=1) and type(jobs.get("jobs")) is list and len(jobs["jobs"]) == 1, "prior-refusal-job")
@@ -182,6 +206,8 @@ def verify_prior_refusal(api, previous, source):
     artifacts = api.request("actions/runs/52159625225/artifacts?per_page=100")
     need(typed(artifacts, total_count=1) and type(artifacts.get("artifacts")) is list and len(artifacts["artifacts"]) == 1 and
          typed(artifacts["artifacts"][0], id=17996340348), "recovery-candidate-inventory")
+    if continuation:
+        return
     # Any occupied target (including an unpublished draft), or changed Latest
     # blocks the sole exceptional dispatch. No release or tag writes here.
     need(api.request("git/ref/tags/" + TARGET_TAG, missing=True) is None, "recovery-target-tag")
@@ -193,6 +219,90 @@ def verify_prior_refusal(api, previous, source):
                    draft=False, prerelease=False) for r in releases) == 1, "recovery-target-release")
     need(typed(api.request("releases/latest"), id=498859513, tag_name="cafelauncher-web-runner-v0.7.17",
                immutable=True, draft=False, prerelease=False), "recovery-prior-latest")
+
+def recovery_dispatch_row(row):
+    return typed(row, id=RECOVERY_RUN, head_sha=RECOVERY_SOURCE, head_branch="main", run_attempt=1,
+                 event="workflow_dispatch", status="completed", conclusion="success",
+                 workflow_id=472101498, path=".github/workflows/web-runner-retained-dispatch.yml",
+                 created_at="2026-12-29T00:04:55Z", updated_at="2026-12-29T00:05:13Z") and exact_owner(row)
+
+
+def failed_publish_row(row):
+    return typed(row, id=FAILED_PUBLISH_RUN, head_sha=RECOVERY_SOURCE, head_branch="main", run_attempt=1,
+                 event="workflow_dispatch", status="completed", conclusion="failure",
+                 workflow_id=472101500, path=".github/workflows/web-runner-retained-publish.yml",
+                 created_at="2026-12-29T00:05:11Z", updated_at="2026-12-29T00:06:44Z") and all(
+        typed(row.get(key), login="github-actions[bot]", id=41898282) for key in ("actor", "triggering_actor"))
+
+
+def fixed_job(api, run, job_id, name, result, start, end, step, step_result):
+    jobs = api.request(f"actions/runs/{run}/attempts/1/jobs?per_page=100")
+    need(typed(jobs, total_count=1) and type(jobs.get("jobs")) is list and len(jobs["jobs"]) == 1, "continuation-job")
+    j = jobs["jobs"][0]
+    need(typed(j, id=job_id, run_id=run, head_sha=RECOVERY_SOURCE, head_branch="main", run_attempt=1,
+               name=name, status="completed", conclusion=result, started_at=start, completed_at=end), "continuation-job")
+    expected = [(1, "Set up job", "success"),
+                (2, "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", "success"),
+                (3, step, step_result),
+                (6, "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", "success"),
+                (7, "Complete job", "success")]
+    steps = j.get("steps")
+    need(type(steps) is list and len(steps) == len(expected) and all(
+        typed(x, number=n, name=label, conclusion=c, status="completed") for x,(n,label,c) in zip(steps,expected)),
+        "continuation-job-step")
+
+
+def exact_empty_draft(row):
+    return typed(row, id=CONTINUATION_DRAFT, tag_name=TARGET_TAG, target_commitish=CANDIDATE_SOURCE,
+                 name="CafeLauncher Web Runner v0.7.18", body="Exact independently reviewed retained Web Runner release.",
+                 draft=True, immutable=False, prerelease=False, published_at=None, assets=[]) and typed(
+        row.get("author"), id=41898282, login="github-actions[bot]")
+
+
+def verify_partial_failure(api, recovery, failed, source):
+    relation = api.request(f"compare/{RECOVERY_SOURCE}...{source}")
+    need(typed(relation, status="ahead") and typed(relation.get("merge_base_commit"), sha=RECOVERY_SOURCE),
+         "continuation-source-lineage")
+    need(recovery_dispatch_row(recovery) and recovery_dispatch_row(api.request(f"actions/runs/{RECOVERY_RUN}")) and
+         failed_publish_row(failed) and failed_publish_row(api.request(f"actions/runs/{FAILED_PUBLISH_RUN}")),
+         "continuation-history")
+    fixed_job(api, RECOVERY_RUN, RECOVERY_JOB, "dispatch", "success", "2026-12-29T00:05:02Z", "2026-12-29T00:05:12Z",
+              "Dispatch only exact one-shot protected candidate", "success")
+    fixed_job(api, FAILED_PUBLISH_RUN, FAILED_PUBLISH_JOB, "publish", "failure", "2026-12-29T00:05:59Z", "2026-12-29T00:06:44Z",
+              "Acquire and hold exact retained proof, independently verify and run protected transaction", "failure")
+    approval = api.request(f"actions/runs/{FAILED_PUBLISH_RUN}/approvals")
+    need(type(approval) is list and len(approval) == 1 and typed(approval[0], state="approved") and
+         typed(approval[0].get("user"), id=99296979, login="fabjoncela") and
+         type(approval[0].get("environments")) is list and len(approval[0]["environments"]) == 1 and
+         typed(approval[0]["environments"][0], id=32446897166, name=ENV), "continuation-prior-approval")
+    for path, sha in RECOVERY_BLOBS.items():
+        need(typed(api.request(f"contents/{path}?ref={RECOVERY_SOURCE}"), type="file", path=path, sha=sha), "continuation-history-source")
+    dispatched = api.fixed_history_log(RECOVERY_JOB)
+    failed_log = api.fixed_history_log(FAILED_PUBLISH_JOB)
+    need(type(dispatched) is bytes and len(dispatched) == RECOVERY_LOG_BYTES and hashlib.sha256(dispatched).hexdigest() == RECOVERY_LOG_SHA and
+         dispatched.count(b"Exact .18 protected workflow dispatch acknowledged") == 1 and
+         type(failed_log) is bytes and len(failed_log) == PUBLISH_LOG_BYTES and hashlib.sha256(failed_log).hexdigest() == PUBLISH_LOG_SHA and
+         failed_log.count(b"CafeRunnerNativePublisherReview.psm1:634") == 1 and b"Runner release inventory ambiguous." in failed_log,
+         "continuation-history-log")
+    tag = api.request("git/ref/tags/" + TARGET_TAG)
+    need(typed(tag, ref="refs/tags/" + TARGET_TAG) and typed(tag.get("object"), type="commit", sha=CANDIDATE_SOURCE),
+         "continuation-target-tag")
+    releases = api.request("releases?per_page=100&page=1")
+    need(type(releases) is list and len(releases) < 100 and all(type(r) is dict and type(r.get("id")) is int and
+         type(r.get("tag_name")) is str for r in releases) and len({r["id"] for r in releases}) == len(releases) and
+         sum(typed(r, id=498859513, tag_name="cafelauncher-web-runner-v0.7.17", immutable=True,
+                   draft=False, prerelease=False) for r in releases) == 1, "continuation-inventory")
+    matches = [r for r in releases if r["tag_name"] == TARGET_TAG or r["id"] == CONTINUATION_DRAFT]
+    # Contents:read does not guarantee visibility of a private draft. If it
+    # appears in either read, require the exact pristine row, and no contrary
+    # visible target. Only the separately approved contents:write publisher
+    # can authoritatively admit the fixed draft ID and complete inventory.
+    draft = api.request(f"releases/{CONTINUATION_DRAFT}", missing=True)
+    need(len(matches) <= 1 and all(exact_empty_draft(r) for r in matches) and
+         (draft is None or exact_empty_draft(draft)) and (not matches or draft is not None),
+         "continuation-target-draft")
+    need(typed(api.request("releases/latest"), id=498859513, tag_name="cafelauncher-web-runner-v0.7.17",
+               immutable=True, draft=False, prerelease=False), "continuation-prior-latest")
 
 
 def dispatch(api, source, env):
@@ -223,7 +333,9 @@ def dispatch(api, source, env):
     need(re.fullmatch(r"[1-9][0-9]{0,18}", run_id), "dispatcher-run")
     own_path = "actions/workflows/web-runner-retained-dispatch.yml/runs?branch=main&event=workflow_dispatch&per_page=100"
     recovery = env.get("CAFE_RUNNER_RECOVERY_FAILED_RUN", "")
-    need(recovery in ("", str(PRIOR_RUN)), "recovery-reference-refused")
+    continuation = env.get("CAFE_RUNNER_CONTINUATION_FAILED_PUBLISH_RUN", "")
+    need(recovery in ("", str(PRIOR_RUN)) and continuation in ("", str(FAILED_PUBLISH_RUN)) and
+         not (recovery and continuation), "recovery-reference-refused")
     own = api.request(own_path)
     # Only bounded read-only visibility checks: original first dispatch empty,
     # or the exact known failed run alone before our new current run appears.
@@ -231,37 +343,53 @@ def dispatch(api, source, env):
         empty = typed(own, total_count=0) and own.get("workflow_runs") == []
         prior_only = (recovery and typed(own, total_count=1) and type(own.get("workflow_runs")) is list and
                       len(own["workflow_runs"]) == 1 and prior_dispatch_row(own["workflow_runs"][0]))
-        if not (empty or prior_only):
+        both_prior = (continuation and typed(own, total_count=2) and type(own.get("workflow_runs")) is list and
+                      len(own["workflow_runs"]) == 2 and sum(prior_dispatch_row(r) for r in own["workflow_runs"]) == 1 and
+                      sum(recovery_dispatch_row(r) for r in own["workflow_runs"]) == 1)
+        if not (empty or prior_only or both_prior):
             break
         time.sleep(2)
         own = api.request(own_path)
-    count = 2 if recovery else 1
+    count = 3 if continuation else (2 if recovery else 1)
     need(typed(own, total_count=count) and type(own.get("workflow_runs")) is list and
          len(own["workflow_runs"]) == count, "prior-or-uncertain-dispatcher")
     current = [row for row in own["workflow_runs"] if typed(row, id=int(run_id), head_sha=source, head_branch="main",
                run_attempt=1, event="workflow_dispatch", status="in_progress")]
     need(len(current) == 1 and exact_owner(current[0]), "dispatcher-run-actor")
-    if recovery:
+    if recovery or continuation:
         previous = [row for row in own["workflow_runs"] if prior_dispatch_row(row)]
         need(len(previous) == 1 and int(run_id) != PRIOR_RUN, "prior-refusal-history")
         all_own = api.request("actions/workflows/web-runner-retained-dispatch.yml/runs?per_page=100")
-        need(typed(all_own, total_count=2) and type(all_own.get("workflow_runs")) is list and
-             len(all_own["workflow_runs"]) == 2 and
+        need(typed(all_own, total_count=count) and type(all_own.get("workflow_runs")) is list and
+             len(all_own["workflow_runs"]) == count and
              sum(prior_dispatch_row(r) for r in all_own["workflow_runs"]) == 1 and
              sum(typed(r, id=int(run_id), head_sha=source, head_branch="main", run_attempt=1,
                        event="workflow_dispatch", status="in_progress") and exact_owner(r)
                  for r in all_own["workflow_runs"]) == 1, "prior-refusal-history")
-        verify_prior_refusal(api, previous[0], source)
+        if continuation:
+            recovered = [row for row in own["workflow_runs"] if recovery_dispatch_row(row)]
+            need(len(recovered) == 1 and sum(recovery_dispatch_row(r) for r in all_own["workflow_runs"]) == 1 and
+                 int(run_id) not in (PRIOR_RUN, RECOVERY_RUN), "continuation-dispatch-history")
+        verify_prior_refusal(api, previous[0], source, continuation=bool(continuation))
     # Exact workflow is newly dedicated to fixed receipt .18. Any prior run,
     # including cancelled/failed/uncertain, closes the one-shot dispatch lane.
     history = api.request("actions/workflows/" + WORKFLOW + "/runs?branch=main&event=workflow_dispatch&per_page=100")
-    need(typed(history, total_count=0) and history.get("workflow_runs") == [], "prior-or-uncertain-dispatch")
-    if recovery:
-        history = api.request("actions/workflows/" + WORKFLOW + "/runs?per_page=100")
+    if continuation:
+        all_child = api.request("actions/workflows/" + WORKFLOW + "/runs?per_page=100")
+        need(all(typed(h, total_count=1) and type(h.get("workflow_runs")) is list and len(h["workflow_runs"]) == 1 and
+                 failed_publish_row(h["workflow_runs"][0]) for h in (history, all_child)), "continuation-child-history")
+        verify_partial_failure(api, recovered[0], history["workflow_runs"][0], source)
+    else:
         need(typed(history, total_count=0) and history.get("workflow_runs") == [], "prior-or-uncertain-dispatch")
+        if recovery:
+            history = api.request("actions/workflows/" + WORKFLOW + "/runs?per_page=100")
+            need(typed(history, total_count=0) and history.get("workflow_runs") == [], "prior-or-uncertain-dispatch")
     ref = api.request("git/ref/heads/main")
     need(typed(ref, ref="refs/heads/main") and typed(ref.get("object"), type="commit", sha=source), "main-source-changed")
-    api.request("actions/workflows/" + WORKFLOW + "/dispatches", {"ref": "main", "inputs": {"expected_publisher_source": source, "receipt_sha256": RECEIPT}})
+    inputs = {"expected_publisher_source": source, "receipt_sha256": RECEIPT}
+    if continuation:
+        inputs["continuation_failed_publish_run"] = str(FAILED_PUBLISH_RUN)
+    api.request("actions/workflows/" + WORKFLOW + "/dispatches", {"ref": "main", "inputs": inputs})
 
 
 def main():

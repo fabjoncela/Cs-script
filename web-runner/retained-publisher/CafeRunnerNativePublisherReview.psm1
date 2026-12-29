@@ -444,6 +444,7 @@ function Get-CafeRunnerProviderReadWithClient([string]$Kind,$RunId,[string]$Toke
     $path=switch -CaseSensitive($Kind){
         'Run' {"actions/runs/$RunId"}
         'Approvals' {"actions/runs/$RunId/approvals"}
+        'ContinuationJobs' {if($RunId -ne 52413818344L){throw 'Runner continuation history path refused.'};"actions/runs/$RunId/jobs?filter=all&per_page=100"}
         'Environment' {'environments/cafe-web-runner-production'}
         'Branches' {'environments/cafe-web-runner-production/deployment-branch-policies?per_page=100&page=1'}
         'Immutable' {'immutable-releases'}
@@ -575,7 +576,7 @@ function Get-CafeRunnerReleaseReply([string]$Path,[string]$Token,[Net.Http.HttpC
 # sequentially numbered page. No larger/bypassed response cap, skipped page,
 # release mutation, or changed per-mutation policy gate. HTTP completion can
 # overlap; parsed pages are consumed in page-number order.
-function Get-CafeRunnerInventoryPageBatch([int]$FirstPage,[int]$Count,[string]$Token,[Net.Http.HttpClient]$Client){
+function Get-CafeRunnerInventoryPageBatch([int]$FirstPage,[int]$Count,[string]$Token,[Net.Http.HttpClient]$Client,[switch]$Fresh){
     Assert-CafeRunnerReviewBearer $Token
     if($FirstPage -lt 1 -or $Count -lt 1 -or $Count -gt 4 -or $FirstPage+$Count-1 -gt 100 -or
        $Client.Timeout.TotalSeconds -le 0 -or $Client.Timeout.TotalSeconds -gt 60 -or
@@ -591,6 +592,7 @@ function Get-CafeRunnerInventoryPageBatch([int]$FirstPage,[int]$Count,[string]$T
             $request.Headers.UserAgent.ParseAdd('CafeLauncher-Retained-Runner-Publisher')
             $request.Headers.Accept.ParseAdd('application/vnd.github+json')
             $request.Headers.Add('X-GitHub-Api-Version','2022-11-28')
+            if($Fresh){$request.Headers.CacheControl=[Net.Http.Headers.CacheControlHeaderValue]::new();$request.Headers.CacheControl.NoCache=$true}
             $entry.Task=$Client.SendAsync($request,[Net.Http.HttpCompletionOption]::ResponseContentRead)
         }
         foreach($entry in $pending){
@@ -614,13 +616,13 @@ function Get-CafeRunnerInventoryPageBatch([int]$FirstPage,[int]$Count,[string]$T
     }
 }
 
-function Get-CafeRunnerInventoryState([long]$ExpectedId,[string]$Token,[Net.Http.HttpClient]$Client){
+function Get-CafeRunnerInventoryState([long]$ExpectedId,[string]$Token,[Net.Http.HttpClient]$Client,[switch]$Sequential){
     $seen=@{};$matching=@();$terminal=$false;$firstRows=$null
     for($page=1;$page -le 100;){
         # First page may be the whole inventory. Only prefetch following
         # cohorts after a full page; stop at the same 100-page boundary.
-        $count=if($page -eq 1){1}else{[Math]::Min(4,101-$page)}
-        $replies=@(Get-CafeRunnerInventoryPageBatch $page $count $Token $Client)
+        $count=if($page -eq 1 -or $Sequential){1}else{[Math]::Min(4,101-$page)}
+        $replies=@(Get-CafeRunnerInventoryPageBatch $page $count $Token $Client -Fresh:$Sequential)
         if($replies.Count -ne $count){throw 'Runner release inventory cohort incomplete.'}
         if($page -eq 1){$firstRows=@($replies[0].Rows)}
         foreach($reply in $replies){
@@ -631,7 +633,8 @@ function Get-CafeRunnerInventoryState([long]$ExpectedId,[string]$Token,[Net.Http
                 continue
             }
             foreach($r in $reply.Rows){
-                if(-not (Test-CafeRunnerExactId $r.id) -or $r.tag_name -isnot [string] -or $r.tag_name -cnotmatch '\A[^\s]+\z' -or $seen.ContainsKey([long]$r.id)){throw 'Runner release inventory ambiguous.'}
+                if(-not (Test-CafeRunnerExactId $r.id) -or $r.tag_name -isnot [string] -or $r.tag_name -cnotmatch '\A[^\s]+\z'){throw 'Runner release inventory ambiguous.'}
+                if($seen.ContainsKey([long]$r.id)){throw 'Runner release inventory duplicate id.'}
                 $seen[[long]$r.id]=$true
                 if($ExpectedId -gt 0 -and $r.id -eq $ExpectedId -and $r.tag_name -cne $script:RunnerTag){throw 'Runner exact destination changed.'}
                 if($r.tag_name -ceq $script:RunnerTag){$matching+=@([long]$r.id)}
@@ -644,7 +647,7 @@ function Get-CafeRunnerInventoryState([long]$ExpectedId,[string]$Token,[Net.Http
             # common concurrent insert/delete/tag-change race. This is an
             # additional observation, not a substitute for per-write gates.
             if($page -gt 1){
-                $closed=@(Get-CafeRunnerInventoryPageBatch 1 1 $Token $Client)
+                $closed=@(Get-CafeRunnerInventoryPageBatch 1 1 $Token $Client -Fresh:$Sequential)
                 if($closed.Count -ne 1 -or -not $closed[0].HasNext -or @($closed[0].Rows).Count -ne $firstRows.Count){throw 'Runner release inventory head changed.'}
                 for($i=0;$i -lt $firstRows.Count;$i++){
                     $current=$closed[0].Rows[$i]
@@ -660,6 +663,67 @@ function Get-CafeRunnerInventoryState([long]$ExpectedId,[string]$Token,[Net.Http
         $page+=$count
     }
     throw 'Runner release inventory exceeded bounded pagination.'
+}
+
+# Only the separately approved fixed empty-draft continuation may discard a
+# raced listing and start one complete fresh sequential read. No malformed,
+# wrong-target, provider/status, or unclosed snapshot is ever accepted.
+function Get-CafeRunnerContinuationInventoryState([long]$ExpectedId,[string]$Token,[Net.Http.HttpClient]$Client){
+    if($ExpectedId -ne 501645908L){throw 'Runner continuation inventory identity refused.'}
+    try{return Get-CafeRunnerInventoryState $ExpectedId $Token $Client}
+    catch{
+        if($_.Exception.Message -cnotin @('Runner release inventory duplicate id.','Runner release inventory head changed.')){throw}
+        # Prior snapshot is discarded entirely; same typed row/target/page-cap
+        # checks and closing head read, no union or retained rows. One read-only
+        # recovery observation, not a retry of any mutation.
+        return Get-CafeRunnerInventoryState $ExpectedId $Token $Client -Sequential
+    }
+}
+
+function Assert-CafeRunnerContinuationHistory([string]$Token,[Net.Http.HttpClient]$Client){
+    $priorId=52413818344L;$priorSource='cfcaed314b24f11dd67ec779273ef57afad10a2d'
+    $run=Get-CafeRunnerProviderReadWithClient 'Run' $priorId $Token $Client
+    $jobs=Get-CafeRunnerProviderReadWithClient 'ContinuationJobs' $priorId $Token $Client
+    $approvals=Get-CafeRunnerProviderReadWithClient 'Approvals' $priorId $Token $Client
+    if(-not (Test-CafeRunnerExactId $run.id) -or $run.id -ne $priorId -or
+       -not (Test-CafeRunnerExactId $run.workflow_id) -or $run.workflow_id -ne 472101500L -or
+       -not (Test-CafeRunnerExactId $run.run_attempt) -or $run.run_attempt -ne 1 -or
+       -not (Test-CafeRunnerExactString $run.display_title $script:Runner018RunTitle) -or
+       -not (Test-CafeRunnerExactString $run.head_sha $priorSource) -or
+       -not (Test-CafeRunnerExactString $run.head_branch 'main') -or
+       -not (Test-CafeRunnerExactString $run.path '.github/workflows/web-runner-retained-publish.yml') -or
+       -not (Test-CafeRunnerExactString $run.event 'workflow_dispatch') -or
+       -not (Test-CafeRunnerExactString $run.status 'completed') -or -not (Test-CafeRunnerExactString $run.conclusion 'failure') -or
+       -not (Test-CafeRunnerExactString $run.created_at '2026-12-29T00:05:11Z') -or
+       -not (Test-CafeRunnerExactString $run.updated_at '2026-12-29T00:06:44Z') -or
+       -not (Test-CafeRunnerExactString $run.repository.full_name 'fabjoncela/Cs-script') -or
+       -not (Test-CafeRunnerExactString $run.head_repository.full_name 'fabjoncela/Cs-script') -or
+       -not (Test-CafeRunnerExactId $run.actor.id) -or $run.actor.id -ne 41898282L -or
+       -not (Test-CafeRunnerExactString $run.actor.login 'github-actions[bot]') -or
+       -not (Test-CafeRunnerExactId $run.triggering_actor.id) -or $run.triggering_actor.id -ne 41898282L -or
+       -not (Test-CafeRunnerExactString $run.triggering_actor.login 'github-actions[bot]') -or
+       -not (Test-CafeRunnerExactId $jobs.total_count) -or $jobs.total_count -ne 1 -or
+       $jobs.jobs -isnot [array] -or @($jobs.jobs).Count -ne 1 -or
+       $approvals -isnot [array] -or @($approvals).Count -ne 1){throw 'Runner prior exact failed continuation history refused.'}
+    $j=$jobs.jobs[0];$a=$approvals[0]
+    if(-not (Test-CafeRunnerExactId $j.id) -or $j.id -ne 162132193494L -or
+       -not (Test-CafeRunnerExactId $j.run_id) -or $j.run_id -ne $priorId -or
+       -not (Test-CafeRunnerExactId $j.run_attempt) -or $j.run_attempt -ne 1 -or
+       -not (Test-CafeRunnerExactString $j.head_sha $priorSource) -or -not (Test-CafeRunnerExactString $j.name 'publish') -or
+       -not (Test-CafeRunnerExactString $j.status 'completed') -or -not (Test-CafeRunnerExactString $j.conclusion 'failure') -or
+       $j.steps -isnot [array] -or @($j.steps).Count -ne 5 -or
+       -not (Test-CafeRunnerExactString $a.state 'approved') -or -not (Test-CafeRunnerExactId $a.user.id) -or $a.user.id -ne 99296979L -or
+       -not (Test-CafeRunnerExactString $a.user.login 'fabjoncela') -or $a.environments -isnot [array] -or @($a.environments).Count -ne 1 -or
+       -not (Test-CafeRunnerExactId $a.environments[0].id) -or $a.environments[0].id -ne 32446897166L -or
+       -not (Test-CafeRunnerExactString $a.environments[0].name 'cafe-web-runner-production')){throw 'Runner prior exact failed continuation history refused.'}
+    $names=@('Set up job','Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1','Acquire and hold exact retained proof, independently verify and run protected transaction','Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1','Complete job')
+    $numbers=@(1,2,3,6,7)
+    for($i=0;$i -lt $names.Count;$i++){
+        $step=$j.steps[$i];$conclusion=if($i -eq 2){'failure'}else{'success'}
+        if(-not (Test-CafeRunnerExactId $step.number) -or $step.number -ne $numbers[$i] -or
+          -not (Test-CafeRunnerExactString $step.name $names[$i]) -or -not (Test-CafeRunnerExactString $step.status 'completed') -or
+          -not (Test-CafeRunnerExactString $step.conclusion $conclusion)){throw 'Runner prior exact failed continuation history refused.'}
+    }
 }
 
 function Assert-CafeRunnerExactTag([string]$Tag,[string]$Source,[string]$Token,[Net.Http.HttpClient]$Client){
@@ -741,36 +805,53 @@ function Assert-CafeRunnerBundlePins($Bundle){
 
 # No transport injection is exposed by the protected wrapper. The module-
 # private WithClients lane is for disposable native fixture only.
-function Invoke-CafeRunner018TransactionWithClients($Bundle,$RunId,[string]$PublisherSource,[string]$PolicyToken,[string]$ReleaseToken,[Net.Http.HttpClient]$Client,[Net.Http.HttpClient]$AssetClient){
+function Invoke-CafeRunner018TransactionWithClients($Bundle,$RunId,[string]$PublisherSource,[string]$PolicyToken,[string]$ReleaseToken,[Net.Http.HttpClient]$Client,[Net.Http.HttpClient]$AssetClient,[string]$ContinuationFailedRun=''){
+    if($ContinuationFailedRun -cnotin @('','52413818344')){throw 'Runner continuation input refused.'}
+    $continuing=$ContinuationFailedRun -ceq '52413818344'
     $id=0L;$pins=[ordered]@{}
+    if($continuing){Assert-CafeRunnerContinuationHistory $PolicyToken $Client}
     Assert-CafeRunnerLatest017 $ReleaseToken $Client
     foreach($p in $script:Runner017Pins.Values){Assert-CafeRunnerAssetBytes $p.Id $p.Size $p.Hash $ReleaseToken $AssetClient}
-    if($null -ne (Get-CafeRunnerReleaseReply "releases/tags/$script:RunnerTag" $ReleaseToken $Client -Missing) -or
-       $null -ne (Get-CafeRunnerReleaseReply "git/ref/tags/$script:RunnerTag" $ReleaseToken $Client -Missing) -or
-       (Get-CafeRunnerInventoryState 0 $ReleaseToken $Client) -cne 'Exact'){throw 'Runner destination already exists or uncertain.'}
-    Assert-CafeRunnerPublicationGate $RunId $PublisherSource $PolicyToken $Client
-    $null=Invoke-CafeRunnerReviewMutationWithClient 'CreateTag' $null $script:Runner018Source '' $null $ReleaseToken $Client
-    Assert-CafeRunnerExactTag $script:RunnerTag $script:Runner018Source $ReleaseToken $Client
-    Assert-CafeRunnerLatest017 $ReleaseToken $Client
-    if($null -ne (Get-CafeRunnerReleaseReply "releases/tags/$script:RunnerTag" $ReleaseToken $Client -Missing) -or
-       (Get-CafeRunnerInventoryState 0 $ReleaseToken $Client) -cne 'Exact'){throw 'Runner draft destination uncertain.'}
-    Assert-CafeRunnerPublicationGate $RunId $PublisherSource $PolicyToken $Client
-    $r=Invoke-CafeRunnerReviewMutationWithClient 'CreateDraft' $null $script:Runner018Source '' $null $ReleaseToken $Client
-    $id=[long]$r.Id
-    # Only the newly returned pristine own draft may briefly be absent from
-    # the paginated list. Four read-only observations, never retry a write.
-    for($i=0;$i -lt 4;$i++){
+    if($continuing){
+        # Prior approval is historical evidence only. The exact current job
+        # must still have its separate genuine reviewer before every write.
+        $id=501645908L
+        Assert-CafeRunnerExactTag $script:RunnerTag $script:Runner018Source $ReleaseToken $Client
         $row=Get-CafeRunnerReleaseReply "releases/$id" $ReleaseToken $Client
         Assert-CafeRunnerReleaseRow $row $id $script:RunnerTag $script:Runner018Source $true $pins
-        $inventory=Get-CafeRunnerInventoryState $id $ReleaseToken $Client
-        if($inventory -ceq 'Exact'){break}
-        if($inventory -cne 'MissingExpected' -or $i -eq 3){throw 'Runner new draft did not appear in bounded inventory.'}
-        Start-Sleep -Seconds 2
+        if(-not (Test-CafeRunnerExactId $row.author.id) -or $row.author.id -ne 41898282L -or
+           -not (Test-CafeRunnerExactString $row.author.login 'github-actions[bot]') -or
+           -not (Test-CafeRunnerExactString $row.created_at '2026-12-27T18:47:25Z') -or
+           -not (Test-CafeRunnerExactString $row.name 'CafeLauncher Web Runner v0.7.18') -or
+           (Get-CafeRunnerContinuationInventoryState $id $ReleaseToken $Client) -cne 'Exact'){throw 'Runner exact empty continuation draft refused.'}
+    }else{
+        if($null -ne (Get-CafeRunnerReleaseReply "releases/tags/$script:RunnerTag" $ReleaseToken $Client -Missing) -or
+           $null -ne (Get-CafeRunnerReleaseReply "git/ref/tags/$script:RunnerTag" $ReleaseToken $Client -Missing) -or
+           (Get-CafeRunnerInventoryState 0 $ReleaseToken $Client) -cne 'Exact'){throw 'Runner destination already exists or uncertain.'}
+        Assert-CafeRunnerPublicationGate $RunId $PublisherSource $PolicyToken $Client
+        $null=Invoke-CafeRunnerReviewMutationWithClient 'CreateTag' $null $script:Runner018Source '' $null $ReleaseToken $Client
+        Assert-CafeRunnerExactTag $script:RunnerTag $script:Runner018Source $ReleaseToken $Client
+        Assert-CafeRunnerLatest017 $ReleaseToken $Client
+        if($null -ne (Get-CafeRunnerReleaseReply "releases/tags/$script:RunnerTag" $ReleaseToken $Client -Missing) -or
+           (Get-CafeRunnerInventoryState 0 $ReleaseToken $Client) -cne 'Exact'){throw 'Runner draft destination uncertain.'}
+        Assert-CafeRunnerPublicationGate $RunId $PublisherSource $PolicyToken $Client
+        $r=Invoke-CafeRunnerReviewMutationWithClient 'CreateDraft' $null $script:Runner018Source '' $null $ReleaseToken $Client
+        $id=[long]$r.Id
+        # Only the newly returned pristine own draft may briefly be absent from
+        # the paginated list. Four read-only observations, never retry a write.
+        for($i=0;$i -lt 4;$i++){
+            $row=Get-CafeRunnerReleaseReply "releases/$id" $ReleaseToken $Client
+            Assert-CafeRunnerReleaseRow $row $id $script:RunnerTag $script:Runner018Source $true $pins
+            $inventory=Get-CafeRunnerInventoryState $id $ReleaseToken $Client
+            if($inventory -ceq 'Exact'){break}
+            if($inventory -cne 'MissingExpected' -or $i -eq 3){throw 'Runner new draft did not appear in bounded inventory.'}
+            Start-Sleep -Seconds 2
+        }
     }
     foreach($name in $script:RunnerNames){
         Assert-CafeRunnerLatest017 $ReleaseToken $Client
         Assert-CafeRunnerExactTag $script:RunnerTag $script:Runner018Source $ReleaseToken $Client
-        if((Get-CafeRunnerInventoryState $id $ReleaseToken $Client) -cne 'Exact'){throw 'Runner draft inventory changed.'}
+        if($(if($continuing){Get-CafeRunnerContinuationInventoryState $id $ReleaseToken $Client}else{Get-CafeRunnerInventoryState $id $ReleaseToken $Client}) -cne 'Exact'){throw 'Runner draft inventory changed.'}
         Assert-CafeRunnerReleaseRow (Get-CafeRunnerReleaseReply "releases/$id" $ReleaseToken $Client) $id $script:RunnerTag $script:Runner018Source $true $pins
         Assert-CafeRunnerPublicationGate $RunId $PublisherSource $PolicyToken $Client
         $file=$Bundle.Files[$name]
@@ -781,7 +862,7 @@ function Invoke-CafeRunner018TransactionWithClients($Bundle,$RunId,[string]$Publ
     }
     Assert-CafeRunnerLatest017 $ReleaseToken $Client
     Assert-CafeRunnerExactTag $script:RunnerTag $script:Runner018Source $ReleaseToken $Client
-    if((Get-CafeRunnerInventoryState $id $ReleaseToken $Client) -cne 'Exact'){throw 'Runner draft inventory changed.'}
+    if($(if($continuing){Get-CafeRunnerContinuationInventoryState $id $ReleaseToken $Client}else{Get-CafeRunnerInventoryState $id $ReleaseToken $Client}) -cne 'Exact'){throw 'Runner draft inventory changed.'}
     Assert-CafeRunnerReleaseRow (Get-CafeRunnerReleaseReply "releases/$id" $ReleaseToken $Client) $id $script:RunnerTag $script:Runner018Source $true $pins
     Assert-CafeRunnerPublicationGate $RunId $PublisherSource $PolicyToken $Client
     $null=Invoke-CafeRunnerReviewMutationWithClient 'PublishNonLatest' $id '' '' $null $ReleaseToken $Client
@@ -789,7 +870,7 @@ function Invoke-CafeRunner018TransactionWithClients($Bundle,$RunId,[string]$Publ
     foreach($p in $pins.Values){Assert-CafeRunnerAssetBytes $p.Id $p.Size $p.Hash $ReleaseToken $AssetClient}
     Assert-CafeRunnerExactTag $script:RunnerTag $script:Runner018Source $ReleaseToken $Client
     Assert-CafeRunnerLatest017 $ReleaseToken $Client
-    if((Get-CafeRunnerInventoryState $id $ReleaseToken $Client) -cne 'Exact'){throw 'Runner immutable target inventory changed.'}
+    if($(if($continuing){Get-CafeRunnerContinuationInventoryState $id $ReleaseToken $Client}else{Get-CafeRunnerInventoryState $id $ReleaseToken $Client}) -cne 'Exact'){throw 'Runner immutable target inventory changed.'}
     Assert-CafeRunnerPublicationGate $RunId $PublisherSource $PolicyToken $Client
     $null=Invoke-CafeRunnerReviewMutationWithClient 'MakeLatest' $id '' '' $null $ReleaseToken $Client
     Assert-CafeRunnerReleaseRow (Get-CafeRunnerReleaseReply 'releases/latest' $ReleaseToken $Client) $id $script:RunnerTag $script:Runner018Source $false $pins
@@ -798,7 +879,7 @@ function Invoke-CafeRunner018TransactionWithClients($Bundle,$RunId,[string]$Publ
     foreach($p in $pins.Values){Assert-CafeRunnerAssetBytes $p.Id $p.Size $p.Hash $ReleaseToken $AssetClient}
     return [pscustomobject]@{Status='ImmutableRunnerLatestReadbackVerified';ReleaseId=$id;Source=$script:Runner018Source;Assets=$pins}
 }
-function Invoke-CafeRunner018ProtectedTransaction($Bundle,$RunId,[string]$PublisherSource,[string]$PolicyReadToken,[string]$ReleaseToken){
+function Invoke-CafeRunner018ProtectedTransaction($Bundle,$RunId,[string]$PublisherSource,[string]$PolicyReadToken,[string]$ReleaseToken,[string]$ContinuationFailedRun=''){
     if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
        $env:GITHUB_REPOSITORY -cne 'fabjoncela/Cs-script' -or $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or
        $env:GITHUB_REF -cne 'refs/heads/main' -or $env:GITHUB_WORKFLOW_REF -cne 'fabjoncela/Cs-script/.github/workflows/web-runner-retained-publish.yml@refs/heads/main' -or
@@ -806,12 +887,14 @@ function Invoke-CafeRunner018ProtectedTransaction($Bundle,$RunId,[string]$Publis
        $env:GITHUB_RUN_ATTEMPT -cne '1' -or $env:CAFE_RUNNER_PUBLISH_ENABLED -cne 'true' -or
        -not (Test-CafeRunnerExactId $RunId) -or $env:GITHUB_RUN_ID -cne [string]$RunId -or
        $env:GITHUB_SHA -cne $PublisherSource -or $PublisherSource -cnotmatch '\A[a-f0-9]{40}\z' -or
-       $PolicyReadToken -ceq $ReleaseToken){throw 'Runner protected exact publication route refused.'}
+       $PolicyReadToken -ceq $ReleaseToken -or $ContinuationFailedRun -cnotin @('','52413818344') -or
+       $ContinuationFailedRun -cne [string]$env:CAFE_RUNNER_CONTINUATION_FAILED_PUBLISH_RUN -or
+       ($ContinuationFailedRun -and $RunId -eq 52413818344L)){throw 'Runner protected exact publication route refused.'}
     Assert-CafeRunnerReviewBearer $PolicyReadToken;Assert-CafeRunnerReviewBearer $ReleaseToken
     Assert-CafeRunnerBundlePins $Bundle
     $client=New-CafeRunnerReviewClient
     $assetClient=New-CafeRunnerReviewClient;$assetClient.MaxResponseContentBufferSize=4MB
-    try{return Invoke-CafeRunner018TransactionWithClients $Bundle $RunId $PublisherSource $PolicyReadToken $ReleaseToken $client $assetClient}
+    try{return Invoke-CafeRunner018TransactionWithClients $Bundle $RunId $PublisherSource $PolicyReadToken $ReleaseToken $client $assetClient $ContinuationFailedRun}
     finally{$client.Dispose();$assetClient.Dispose()}
 }
 
