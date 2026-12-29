@@ -9,7 +9,8 @@ try{
     $src=Join-Path $temp 'Exact.cs';$exe=Join-Path $temp 'Exact.exe'
     [IO.File]::WriteAllText($src,$fixture+[Environment]::NewLine+$helper,[Text.UTF8Encoding]::new($false))
     $csc=Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-    & $csc /nologo /target:exe /r:System.Drawing.dll /r:System.Windows.Forms.dll /out:$exe $src
+    $earlySource=Join-Path $PSScriptRoot '..\..\home-remote\managed\native\CafeHomeNativeEarlySplash.cs'
+    & $csc /nologo /target:exe /define:CAFE_EARLY_SPLASH_FIXTURE /r:System.Drawing.dll /r:System.Windows.Forms.dll /out:$exe $src $earlySource
     if($LASTEXITCODE -ne 0){throw 'Exact splash fixture compilation failed.'}
     & $exe
     if($LASTEXITCODE -ne 0){throw 'Native private-desktop FC splash fixture failed.'}

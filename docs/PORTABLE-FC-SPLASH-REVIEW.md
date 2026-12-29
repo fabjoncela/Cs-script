@@ -98,3 +98,50 @@ observed. It retains all nine timing/stage rows and three closed native FC
 rows in the separate `IndependentCoreManagedSplashComparisonReviewOnly`
 receipt; no Setup or runtime publication authority follows. Actual hosted
 startup and shell taskbar presentation remain unverified until observed.
+
+## Earlier trusted native Home entry artwork (review only)
+
+Actual installed Home29.2 opening was reported as showing FC for only the last
+~0.2 seconds. The paired read-only desktop timing record showed roughly 1.94 s
+before PayloadDispatch, including 663 ms RuntimeProof, 271 ms native staging,
+251 ms controller bootstrap and 226 ms enrollment-route verification. The
+current managed runtime begins its native art only after payload dispatch,
+existing Add-Type compilation and a 100 ms worker-only suppression. Moving
+payload code cannot recover the pre-dispatch interval without executing
+unverified package code. The exact visual timestamp was not instrumented on
+that installed run.
+
+The separate [native Home controller](../home-remote/managed/native/CafeManagedUpdateHost.cs)
+now optionally compiles the existing fixed [artwork](../launcher/managed/CafeManagedFcSplash.cs)
+with its [Home-only observer](../home-remote/managed/native/CafeHomeNativeEarlySplash.cs).
+The already trusted controller renders an art-only, nonactivating, disabled
+tool HWND after its exact native path and embedded-resource checks, before
+stage materialization and runtime proof. No credential, trust, pairing,
+activity, enrollment or runtime validation is moved or skipped. There is no
+new process, runtime compiler, framework, fixed minimum duration, synchronous
+wait or untrusted payload instruction. The existing native worker checks high
+contrast/CS2 and suppresses artwork on uncertainty.
+
+The existing fixed child is bound only after Process.Start. Artwork cancels
+when a normal ownerless visible window of that exact child appears, on child
+exit, early refusal or the existing watchdog. If an earlier trusted controller
+renders the same mark while an older/runtime fallback does so later, the
+parent cancels only after the child's exact visible FC native class/title
+appears, retaining a seamless best-effort handoff rather than suppressing a
+fallback with an environment flag. Existing controller versions with no
+early art keep the runtime fallback. Portable and regular Core entry routes
+are not changed to pre-proof artwork.
+
+The private-desktop [native fixture](../launcher/managed/Test-CafeManagedFcSplash.ps1)
+observed early art paint at 17, 35, 28 and 19 ms after Start; actual inert child
+main or fallback handoff dismissed the parent mark while the exact child
+window was still visible; child exit also dismissed it, and an unrelated
+same-build visible child did not. The existing quick cancel,
+main ownerlessness, failure and watchdog passed. These are native isolated
+art timings, not end-to-end Cafe startup or evidence of physical monitor
+visibility. The unsigned scratch controller build retains the exact closed
+resource inventory. A separately authenticated native controller candidate,
+compatible pairing/Starter authority, and exact genuine disposable Home
+shortcut comparison must pass before any installation. The existing paired
+Controller26.6 is not modified; this runtime-only release cannot adopt the
+new native entry path by itself.

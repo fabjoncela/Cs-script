@@ -130,6 +130,19 @@ try {
         $assembly = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($candidate.Executable))
         $resourceNames = $assembly.GetManifestResourceNames()
         if($resourceNames.Count -ne 41){throw 'Status producer changed legacy-compatible native resource inventory.'}
+        if(-not $assembly.GetType('CafeLauncher.HomeController.CafeHomeNativeEarlySplash',$false) -or
+           -not $assembly.GetType('CafeManagedFcSplash',$false)){throw 'Compiled trusted native artwork missing.'}
+        $hostSource=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'CafeManagedUpdateHost.cs'))
+        $startArt=$hostSource.IndexOf('CafeHomeNativeEarlySplash.Start()', [StringComparison]::Ordinal)
+        $pathGate=$hostSource.IndexOf('ValidateExistingPath(powerShell, false);',[StringComparison]::Ordinal)
+        $stageCreate=$hostSource.IndexOf('Directory.CreateDirectory(target, acl);',[StringComparison]::Ordinal)
+        $childStart=$hostSource.IndexOf('using (Process child = Process.Start(start))',[StringComparison]::Ordinal)
+        $childBind=$hostSource.IndexOf('CafeHomeNativeEarlySplash.BindChild(child)',[StringComparison]::Ordinal)
+        $cancelArt=$hostSource.IndexOf('CafeHomeNativeEarlySplash.Cancel()',[StringComparison]::Ordinal)
+        if($pathGate -lt 0 -or $startArt -le $pathGate -or $stageCreate -le $startArt -or $childStart -le $stageCreate -or
+           $childBind -le $childStart -or $cancelArt -le $childBind -or
+           [regex]::Matches($hostSource,'if \(operation == "HomeDesktop"\) \{ try \{ CafeHomeNativeEarlySplash\.(Start\(\)|BindChild\(child\)|Cancel\(\)); \} catch \{ \} \}').Count -ne 3){throw 'Native HomeDesktop artwork lifecycle not after native gate/before staging, exact child bind or cleanup.'}
+        Write-Output 'PASS: candidate embeds same fixed native FC art with unchanged resource inventory; exact HomeDesktop-only pre-stage/child/cleanup source gates.'
         # Exercise the release candidate native startup gate directly.
         $read = $assembly.GetType('CafeLauncher.HomeController.Program', $true).GetMethod('ReadResources', [Reflection.BindingFlags]'NonPublic,Static')
         $admitted = $read.Invoke($null, $null)
