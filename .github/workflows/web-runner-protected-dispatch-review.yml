@@ -20,6 +20,8 @@ on:
       - '.github/workflows/web-runner-published-018-acceptance.yml'
       - 'tools/Test-CafeRunnerHostedPublisherFence.ps1'
       - 'tools/Test-CafeRunnerPublishedAcceptanceCredentialFence.ps1'
+      - 'tools/Test-CafeRunnerAcceptanceWritableFixture.ps1'
+      - 'tools/Test-WebRunnerPublished18AcceptanceReview.ps1'
       - 'web-runner/retained-publisher/**'
 permissions:
   contents: read
@@ -47,6 +49,7 @@ jobs:
         run: |
           ./tools/Test-CafeRunnerHostedPublisherFence.ps1
           ./tools/Test-CafeRunnerPublishedAcceptanceCredentialFence.ps1
+          ./tools/Test-CafeRunnerAcceptanceWritableFixture.ps1
           $tokens=$null;$errors=$null
           $null=[System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD 'web-runner/retained-publisher/Invoke-CafeRunner018PublishedAcceptance.ps1'),[ref]$tokens,[ref]$errors)
           if(@($errors).Count){throw 'Future owner disposable acceptance wrapper has native parse errors.'}

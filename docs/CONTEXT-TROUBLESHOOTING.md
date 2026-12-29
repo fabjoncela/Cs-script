@@ -175,3 +175,26 @@ a current dispatcher run, calls dispatch(), accepts a POST, receives a
 release flag or protected secret, or substitutes its result for publisher
 authority. A passing preflight remains read-only and cannot authorize
 a new owner request or protected review.
+
+Actual protected publication [52540137651](https://github.com/fabjoncela/Cs-script/actions/runs/52540137651)
+succeeded after genuine owner review; original numeric 501645908 is public
+immutable Latest 0.7.18. Independent anonymous reads of all versioned
+and Latest assets and all three original strict attestations matched;
+prior .17 remained immutable. The actual separate disposable acceptance
+[52541060622](https://github.com/fabjoncela/Cs-script/actions/runs/52541060622)
+job 162558697195 verified exact published and retained proof, completed
+the normal .17 -> .18 warmup/update and repaired the missing check key
+in both views. The next fixture mutation failed before testing the
+tampered prior-image behavior because PowerShell Registry provider
+Get-Item supplied a read-only handle (line 258 in the exact original
+source). This is not a Runner refusal and later scenarios are untested.
+The fixture-only correction explicitly opens the exact disposable HKCU
+check key writable in Registry64, compares prior string or absent
+metadata, sets only the two fixed values and reads them back. Native
+scratch test reproduces the actual read-only error, exercises the new
+helper against a unique non-protocol HKCU fixture, proves wrong prior
+and occupied metadata refusal, and verifies cleanup. No ACL change,
+production binary, real Runner registry key, live PC or backend change.
+A separate new owner acceptance must retain the same immutable receipts
+and full test sequence; never rerun the failed job or infer full
+acceptance from earlier partial PASS observations.
