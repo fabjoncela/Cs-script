@@ -223,6 +223,38 @@ function Assert-BothViews([string]$Image,[string]$CheckCommand,[bool]$Partial=$f
         }finally{$user.Dispose();$machine.Dispose();$merged.Dispose()}
     }
 }
+# Only the explicitly created hosted fixture may be mutated. A Registry
+# provider Get-Item key can be read-only; never alter ACLs to make it writable.
+function Set-CafeRunnerAcceptanceFixtureValue([Microsoft.Win32.RegistryKey]$FixtureRoot,
+        [ValidateSet('Command','ForeignMetadata')][string]$Slot,[AllowNull()][object]$Expected,[string]$Value){
+    $key=$FixtureRoot;$name='ForeignFixtureValue'
+    if($Slot -ceq 'Command'){
+        $key=$FixtureRoot.OpenSubKey('shell\open\command',$true);$name=''
+        if(-not $key){throw 'Owned fixture command unavailable.'}
+    }
+    try{
+        $present=$name -cin @($key.GetValueNames())
+        if($null -eq $Expected){
+            if($present){throw 'Synthetic foreign metadata already exists.'}
+        }elseif(-not $present -or $Expected -isnot [string] -or
+            $key.GetValueKind($name) -ne [Microsoft.Win32.RegistryValueKind]::String -or
+            $key.GetValue($name) -cne $Expected){throw 'Synthetic fixture prior value differs.'}
+        $key.SetValue($name,$Value,[Microsoft.Win32.RegistryValueKind]::String)
+        if($key.GetValueKind($name) -ne [Microsoft.Win32.RegistryValueKind]::String -or
+            $key.GetValue($name) -cne $Value){throw 'Synthetic writable fixture readback differs.'}
+    }finally{if($Slot -ceq 'Command'){$key.Dispose()}}
+}
+function Set-CafeRunnerCheckFixtureValue([ValidateSet('Command','ForeignMetadata')][string]$Slot,
+        [AllowNull()][object]$Expected,[string]$Value){
+    # Fixed HKCU 64-bit view for the disposable account; no real PC, HKLM,
+    # merged HKCR, ACL changes, generic path or override is admitted here.
+    $base=[Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::CurrentUser,[Microsoft.Win32.RegistryView]::Registry64)
+    try{
+        $owned=$base.OpenSubKey('Software\Classes\cafelauncher-check',$true)
+        if(-not $owned){throw 'Owned synthetic check fixture unavailable.'}
+        try{Set-CafeRunnerAcceptanceFixtureValue $owned $Slot $Expected $Value}finally{$owned.Dispose()}
+    }finally{$base.Dispose()}
+}
 function Invoke-Warmup([string]$Image,[bool]$AfterUpdate=$true){
     foreach($name in @('GH_TOKEN','GITHUB_TOKEN')){
         if($null -ne [Environment]::GetEnvironmentVariable($name,'Process')){throw 'Runner child credential process environment not clean.'}
@@ -255,7 +287,7 @@ Invoke-Warmup $newPath
 Assert-BothViews $newPath $newCommand
 Write-Host 'PASS: missing check key repaired after normal action-free warmup.'
 # Test a previous canonical path whose independently pinned image no longer matches.
-(Get-Item -LiteralPath "$checkKey\shell\open\command").SetValue('',$oldCommand,[Microsoft.Win32.RegistryValueKind]::String)
+Set-CafeRunnerCheckFixtureValue Command $newCommand $oldCommand
 [IO.File]::WriteAllBytes($oldPath,([byte[]]($oldBytes+[byte]99)))
 Invoke-Warmup $newPath
 Assert-BothViews $newPath $oldCommand
@@ -265,12 +297,12 @@ Invoke-Warmup $newPath
 Assert-BothViews $newPath $newCommand
 Write-Host 'PASS: tampered previous image refused; verified prior image allowed owned repair.'
 $foreign='"C:\ForeignFixture\Other.exe" "%1"'
-(Get-Item -LiteralPath "$checkKey\shell\open\command").SetValue('',$foreign,[Microsoft.Win32.RegistryValueKind]::String)
+Set-CafeRunnerCheckFixtureValue Command $newCommand $foreign
 Invoke-Warmup $newPath
 Assert-BothViews $newPath $foreign
 Write-Host 'PASS: foreign check route preserved; action registration unchanged.'
-(Get-Item -LiteralPath "$checkKey\shell\open\command").SetValue('',$oldCommand,[Microsoft.Win32.RegistryValueKind]::String)
-(Get-Item -LiteralPath $checkKey).SetValue('ForeignFixtureValue','retain',[Microsoft.Win32.RegistryValueKind]::String)
+Set-CafeRunnerCheckFixtureValue Command $foreign $oldCommand
+Set-CafeRunnerCheckFixtureValue ForeignMetadata $null 'retain'
 Invoke-Warmup $newPath
 Assert-BothViews $newPath $oldCommand $true
 if((Get-Item -LiteralPath $checkKey).GetValue('ForeignFixtureValue') -cne 'retain'){throw 'Partial/foreign metadata was overwritten.'}
