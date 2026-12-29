@@ -1,0 +1,123 @@
+# Dormant Starter in-place preservation: read-only owner preflight review
+
+**Disconnected, source-only. No native executable, export, production caller,
+write, Stage, retire, rebind, Starter execution or rollback authority.** The
+strict historical classification remains `Unknown`. The old production
+Controller replacement guard and active Starter retirement remain unchanged.
+
+## Exact existing evidence and limits
+
+Controller 2026.12.26.6 is the independently held historical build image
+`93de6e284b72ee3408f48f8bd6f4da2307a0202f936b3f3a22d974108238d894`
+(source `555e0cb0227683f16892f19279eb5c94f964e2f0`). The installed Home
+runtime 2026.12.29.2 (source `26e4c4a9ee930d570d8fe572b03402167e3b5686`)
+is separately published and confirmed; its version does not identify the
+Controller. A read-only owner audit authenticated both existing Starter
+pending/accepted DPAPI inner records with the current owner, exact old
+Controller, current pairing, and all public slot hashes. Historical legacy
+retired evidence also passed the existing `HistoricalRetiredReviewed` gate.
+The observed root contains only the pending envelope, zero opt-in lock and one
+2026.12.23.3 slot with exact manifest, ZIP, proof, broker and accepted envelope.
+The original .23.3 build-only archive is genuine historical run 51301180534,
+attempt 1, artifact 17648364868; source
+`a01fc4b92ea37dda5bf5324fbcc933d8219d64e5`, archive length 112622 and SHA-256
+`ea180caabe0479f257be5810951365e5a534f5fa254997bfa6612ef9db90c737`.
+The exact public manifest and ZIP attestations passed existing trusted
+verification; the historical tag has no published release. The exact public
+hashes/lengths are fixed in this review module, never accepted from a caller.
+They are not historical outer-DPAPI-envelope anchors. Do not trim, reseal,
+rename, delete, execute or synthesize any protected state. The strict old
+held-directory rename characterization remains AccessDenied on actual native
+Windows; do not release held proof to attempt a weaker rename.
+
+The owner's authenticated private dashboard (current pairing origin HTTPS
+port 9443, GET `/?view=center`) separately showed `Starter registration: Absent`
+on Dec 29 at 15:29 UTC, while Home/Agent 29.2 were Ready. This is genuine
+read-only contemporaneous evidence, not durable native transaction authority.
+Port 9444 is a different Profile Admin service. There is no existing supported
+read-only device-authenticated Starter-registration endpoint; the existing
+`/device/starter/serve-check` POST mints a challenge and is not a read-only
+probe. Do not use a screenshot/HTML/string or caller-provided boolean as
+future native authority. The existing dashboard owner GET must be freshly
+observed on the exact authenticated current-pair origin; a future automatic
+route needs a separately reviewed bound authenticated response without exposing
+pairing credentials or authorizing registration changes. Absent must be
+positive authoritative classification, not a 404, timeout or Unknown.
+
+## Minimal local evidence seam
+
+`CafeStarterPreservationPreflightReview.psm1` is not packaged. Its private
+`Open-CafeDormantPreservationEvidence` verifies exact bounded inventory, holds
+all regular single-link files, including both full opaque envelopes and the
+exclusive existing zero opt-in lock, verifies fixed public lengths and SHA256,
+then reuses the actual `Open-CafeStarterRetainedDormantAtRoot` and
+`Open-CafePreviouslyAcceptedStarterInputs` readers to authenticate both inner
+records and closed ZIP. It rechecks route and inventory/digests while held.
+It returns only bounded categories, never owner/PID/path/pair/receipt/digest
+or activation authority. A successful local evidence result is explicitly
+`LocalProtectedEvidenceVerifiedNoAuthority`. The raw outer bytes observed now
+are only preservation evidence, not a retroactive pretrial anchor.
+
+The private `Invoke-CafeDormantPreservationOwnerPreflight` is deliberately
+unreachable from any current native entry. It requires an actual native held
+`BootRuntimeVerifiedHeld` (not an object deserialized from a status receipt),
+expected exact old Controller and .29.2 selected Home, existing protected boot
+record, current non-elevated interactive owner, same held route, independently
+verified image, existing activity and desktop leases opened without create,
+held current pair, original legacy review, old Agent ownership gates, no
+optional task or broker process or pending recovery, CS2/interactive/mode gates
+from the real native seed authority. None of these observations activates a
+Starter. The bounded result is still `...NoAuthority`, including when the
+local native evidence is verified but the backend response binding is absent.
+The fixture invokes only the disconnected private seam on fresh disposable
+DPAPI envelopes made from the exact public archive, and the owner preflight
+only with a missing Boot (refusal); it does not claim genuine native owner
+admission or backend acceptance.
+
+## One future real owner preflight, separate from transition
+
+1. Independently verify a new fixed native read-only host's exact reviewed
+   source/resource closure and attestation, including independently pinned old
+   Controller build and .29.2 immutable runtime. Do not run this loose module.
+   Existing old native `--home-status` on the admitted installed image is valid
+   corroborating selection evidence but **not** a live held Boot/lease. The
+   existing `Open-CafeCommittedGitHubHomeAtSignIn -InspectOnly` is close to the
+   needed native read-only route but currently uses `OpenOrCreate` for its
+   handoff lock; new preflight admission must require an existing exact lock
+   without creating it and prove no recovery mutation. The ordinary old Agent
+   holds that handoff; a genuine normal owner tray exit may be necessary for an
+   exclusive native maintenance observation, never a forced process stop.
+   Acquire only existing native/fixed quiescence leases, recheck route and
+   exact state; no desktop/task/Agent/pair/release mutation. The existing
+   `Test-CafeInitialOwnerAgentGates` only probes ephemeral native mutexes.
+2. Reobserve authoritative current-pair owner-only backend `Absent` under the
+   same bounded inspection; a separately reviewed secure response binding is
+   needed for automatic native consumption. Recheck actual task/receiver/CS2/
+   activity absence and current held old boot/pair/public/protected proof.
+   Native helper must fail closed on missing or changed proof, stale response,
+   wrong owner/route, timeout, malformed data, lost fences or recovery.
+3. A single genuinely owner-attended default-No confirmation/admission may
+   authorize the read-only observation once the helper is independently
+   reviewed and exact native source qualification succeeds. It grants no
+   transition, installation, Starter or pairing authority. Do not repeat
+   prompts while the necessary evidence is absent.
+
+## Later separate in-place interlock (not implemented)
+
+Preserve the canonical dormant root and every byte, no movement or retirement
+receipt fabrication. A newly reviewed separate local preservation envelope can
+bind the exact old and independently attested new Controller, real local
+owner/pair/route/boot and full held current inventory, old legacy review,
+backend Absent/quiescence, genuine default-No local owner consent and exact
+one-use replacement operation. Keep the ordinary replacement gate unchanged;
+only a dedicated exact alternative after independent target and old boot
+admission may consider it. Integrate the repeated rebind gate and durable
+rollback journal, not a one-shot boolean. All new Controller Starter paths
+must fail closed while marker exists/is malformed or the original state is
+missing/changed; no auto-updating later Controllers via same marker. The old
+Controller rollback retains original state and does not acquire new action
+authority; old reader does not understand a new marker and therefore cannot
+be described as universally interlocked. No active retirement scope or
+existing active lifecycle changes. The current old unknown dormant state
+stays inactive and blocks first enrollment until a separately reviewed
+recovery/retirement path is proven. No rollout readiness claimed.
