@@ -99,6 +99,57 @@ class RecoveryFixture(ApiFixture):
         return super().request(path,data,public=public)
 
 
+class ContinuationFixture(RecoveryFixture):
+    def __init__(self):
+        super().__init__()
+        bot={"id":41898282,"login":"github-actions[bot]"}
+        self.recovered=dict(self.previous,id=d.RECOVERY_RUN,head_sha=d.RECOVERY_SOURCE,conclusion="success",
+                            created_at="2026-12-29T00:04:55Z",updated_at="2026-12-29T00:05:13Z")
+        self.failed=dict(self.recovered,id=d.FAILED_PUBLISH_RUN,conclusion="failure",workflow_id=472101500,
+                         path=".github/workflows/web-runner-retained-publish.yml",actor=bot,triggering_actor=bot,
+                         created_at="2026-12-29T00:05:11Z",updated_at="2026-12-29T00:06:44Z")
+        self.own["total_count"]=3;self.own["workflow_runs"].append(copy.deepcopy(self.recovered))
+        self.all_own=copy.deepcopy(self.own)
+        self.history={"total_count":1,"workflow_runs":[copy.deepcopy(self.failed)]}
+        self.full_history=copy.deepcopy(self.history)
+        self.recovery_jobs=copy.deepcopy(self.jobs);self.publish_jobs=copy.deepcopy(self.jobs)
+        for j,run,job,name,state,start,end,step in (
+            (self.recovery_jobs,d.RECOVERY_RUN,d.RECOVERY_JOB,"dispatch","success","2026-12-29T00:05:02Z","2026-12-29T00:05:12Z","Dispatch only exact one-shot protected candidate"),
+            (self.publish_jobs,d.FAILED_PUBLISH_RUN,d.FAILED_PUBLISH_JOB,"publish","failure","2026-12-29T00:05:59Z","2026-12-29T00:06:44Z","Acquire and hold exact retained proof, independently verify and run protected transaction")):
+            row=j["jobs"][0]
+            row.update(id=job,run_id=run,head_sha=d.RECOVERY_SOURCE,name=name,conclusion=state,started_at=start,completed_at=end)
+            row["steps"][2].update(name=step,conclusion=state)
+        self.approval=[{"state":"approved","user":{"id":99296979,"login":"fabjoncela"},
+                        "environments":[{"id":32446897166,"name":d.ENV}]}]
+        self.recovery_blobs=dict(d.RECOVERY_BLOBS)
+        self.recovery_compare={"status":"ahead","merge_base_commit":{"sha":d.RECOVERY_SOURCE}}
+        self.recovery_log=b"Exact .18 protected workflow dispatch acknowledged"
+        self.publish_log=b"Runner release inventory ambiguous. CafeRunnerNativePublisherReview.psm1:634"
+        self.tag={"ref":"refs/tags/"+d.TARGET_TAG,"object":{"type":"commit","sha":d.CANDIDATE_SOURCE}}
+        self.draft={"id":d.CONTINUATION_DRAFT,"tag_name":d.TARGET_TAG,"target_commitish":d.CANDIDATE_SOURCE,
+                    "name":"CafeLauncher Web Runner v0.7.18","body":"Exact independently reviewed retained Web Runner release.",
+                    "draft":True,"immutable":False,"prerelease":False,"published_at":None,"assets":[],"author":bot}
+        self.releases.append(copy.deepcopy(self.draft))
+    def fixed_history_log(self,job):
+        return {d.RECOVERY_JOB:self.recovery_log,d.FAILED_PUBLISH_JOB:self.publish_log}[job]
+    def request(self,path,data=None,*,public=False,missing=False):
+        if data is not None:return super().request(path,data,public=public)
+        if path==f"actions/runs/{d.RECOVERY_RUN}":return self.recovered
+        if path==f"actions/runs/{d.FAILED_PUBLISH_RUN}":return self.failed
+        if path==f"actions/runs/{d.RECOVERY_RUN}/attempts/1/jobs?per_page=100":return self.recovery_jobs
+        if path==f"actions/runs/{d.FAILED_PUBLISH_RUN}/attempts/1/jobs?per_page=100":return self.publish_jobs
+        if path==f"actions/runs/{d.FAILED_PUBLISH_RUN}/approvals":return self.approval
+        if path.startswith("contents/") and path.endswith("?ref="+d.RECOVERY_SOURCE):
+            name=path.removeprefix("contents/").split("?",1)[0]
+            return {"type":"file","path":name,"sha":self.recovery_blobs[name]}
+        if path.startswith("compare/"+d.RECOVERY_SOURCE+"..."):return self.recovery_compare
+        if path=="git/ref/tags/"+d.TARGET_TAG:
+            assert not missing and not public;return self.tag
+        if path==f"releases/{d.CONTINUATION_DRAFT}":
+            assert missing and not public;return self.draft
+        return super().request(path,data,public=public,missing=missing)
+
+
 class DispatchTests(unittest.TestCase):
     def setUp(self):
         self.e = {"GITHUB_ACTIONS":"true","RUNNER_ENVIRONMENT":"github-hosted","GITHUB_REPOSITORY":d.REPO,
@@ -210,6 +261,66 @@ class DispatchTests(unittest.TestCase):
             api.own["total_count"]=3
             with self.assertRaises(d.Refused):d.dispatch(api,SOURCE,env)
             self.assertEqual(len(api.writes),1)
+
+    def continuation_pins(self,a):
+        return {name:value for name,value in (
+            ("PRIOR_LOG_BYTES",len(a.log)),("PRIOR_LOG_SHA",hashlib.sha256(a.log).hexdigest()),
+            ("RECOVERY_LOG_BYTES",len(a.recovery_log)),("RECOVERY_LOG_SHA",hashlib.sha256(a.recovery_log).hexdigest()),
+            ("PUBLISH_LOG_BYTES",len(a.publish_log)),("PUBLISH_LOG_SHA",hashlib.sha256(a.publish_log).hexdigest()))}
+
+    def test_exact_partial_publish_continuation_only(self):
+        env=dict(self.e,CAFE_RUNNER_CONTINUATION_FAILED_PUBLISH_RUN=str(d.FAILED_PUBLISH_RUN))
+        expected=[("actions/workflows/"+d.WORKFLOW+"/dispatches",{"ref":"main","inputs":{
+            "expected_publisher_source":SOURCE,"receipt_sha256":d.RECEIPT,"continuation_failed_publish_run":str(d.FAILED_PUBLISH_RUN)}})]
+        for visible in (True,False):
+            a=ContinuationFixture()
+            if not visible:a.draft=None;a.releases.pop()
+            with patch.multiple(d,**self.continuation_pins(a)):d.dispatch(a,SOURCE,env)
+            self.assertEqual(a.writes,expected)
+        edits=(
+            lambda a,e:e.pop("CAFE_RUNNER_CONTINUATION_FAILED_PUBLISH_RUN"),
+            lambda a,e:e.update(CAFE_RUNNER_CONTINUATION_FAILED_PUBLISH_RUN="123"),
+            lambda a,e:e.update(CAFE_RUNNER_RECOVERY_FAILED_RUN=str(d.PRIOR_RUN)),
+            lambda a,e:a.own.update(total_count=4),lambda a,e:a.all_own.update(total_count=4),
+            lambda a,e:a.own["workflow_runs"][2].update(id=d.RECOVERY_RUN+1),
+            lambda a,e:a.all_own["workflow_runs"][2].update(run_attempt=2),
+            lambda a,e:a.recovered.update(conclusion="failure"),
+            lambda a,e:a.failed.update(conclusion="success"),
+            lambda a,e:a.recovery_jobs["jobs"][0].update(id=d.RECOVERY_JOB+1),
+            lambda a,e:a.publish_jobs["jobs"][0]["steps"][2].update(conclusion="success"),
+            lambda a,e:a.approval[0].update(state="rejected"),
+            lambda a,e:a.approval[0]["user"].update(id=42),
+            lambda a,e:a.recovery_compare.update(status="diverged"),
+            lambda a,e:a.recovery_blobs.update({next(iter(a.recovery_blobs)):"0"*40}),
+            lambda a,e:setattr(a,"recovery_log",b"ambiguous"),
+            lambda a,e:setattr(a,"publish_log",b"other category"),
+            lambda a,e:a.tag["object"].update(sha="0"*40),
+            lambda a,e:a.draft.update(assets=[{}]),lambda a,e:a.draft.update(draft=False),
+            lambda a,e:a.draft.update(id=d.CONTINUATION_DRAFT+1),lambda a,e:a.draft.pop("published_at"),
+            lambda a,e:a.draft["author"].update(id=42),lambda a,e:a.releases[1].update(body="different"),
+            lambda a,e:a.releases.append(dict(a.releases[1],id=d.CONTINUATION_DRAFT+1)),
+            lambda a,e:setattr(a,"draft",None),
+            lambda a,e:a.latest.update(immutable=False),
+            lambda a,e:a.history.update(total_count=2),lambda a,e:a.full_history.update(total_count=2),
+            lambda a,e:a.art.update(expired=True),
+            lambda a,e:a.ref["object"].update(sha="0"*40))
+        for edit in edits:
+            a=ContinuationFixture();e=dict(env);pins=self.continuation_pins(a);edit(a,e)
+            with patch.multiple(d,**pins), self.assertRaises(d.Refused):d.dispatch(a,SOURCE,e)
+            self.assertEqual(a.writes,[])
+        self.assertEqual(d.RECOVERY_RUN,52413777578);self.assertEqual(d.FAILED_PUBLISH_RUN,52413818344)
+        self.assertEqual(d.CONTINUATION_DRAFT,501645908)
+        self.assertEqual(d.PUBLISH_LOG_SHA,"07b5a1d0dd61c81de17e8cc406a53290703503d3a6489e8ed4fde1a5e6dcfec2")
+
+    def test_continuation_uncertain_post_never_replayed(self):
+        a=ContinuationFixture();a.uncertain=True
+        env=dict(self.e,CAFE_RUNNER_CONTINUATION_FAILED_PUBLISH_RUN=str(d.FAILED_PUBLISH_RUN))
+        with patch.multiple(d,**self.continuation_pins(a)):
+            with self.assertRaises(d.Refused):d.dispatch(a,SOURCE,env)
+            self.assertEqual(len(a.writes),1)
+            a.own["total_count"]=4
+            with self.assertRaises(d.Refused):d.dispatch(a,SOURCE,env)
+        self.assertEqual(len(a.writes),1)
 
     def test_exact_candidate_ancestry_and_compilation_inputs(self):
         def getter(path):

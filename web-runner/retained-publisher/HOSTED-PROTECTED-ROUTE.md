@@ -117,3 +117,54 @@ and target absence checks; the dispatcher only reads its available inventory. An
 POST, failed preflight, or source movement refuses: no generic replay and no
 new release/activation/approval authority. Do not arm/dispatch until reviewed;
 serialize main changes until the child enters genuine owner review.
+
+
+### Exact empty-draft continuation after observed protected refusal (review source)
+
+Actual protected child `52413818344`, attempt 1 at source
+`cfcaed314b24f11dd67ec779273ef57afad10a2d`, failed during job
+`162132193494` step 3 with `Runner release inventory ambiguous.` at native
+line 634. Its original tag is present at the exact fixed build source,
+its exact numeric draft `501645908` has zero assets, and immutable Latest
+is still 0.7.17. No upload or release finalization is established. The
+actual provider's historical failed run, sole job and approval were read
+back; the dispatcher independently verifies the exact prior failed log
+and complete history. Do not delete or repeat CreateTag/CreateDraft.
+
+Independent current provider observations show 89 unique typed rows in
+22 full pages plus one terminal row and empty following pages. Both
+parallel and sequential reads agree, and the actual WinPS5.1 native page
+parser accepted all 89. The original failing line could be duplicate ID
+or invalid typed row; the precise historical listing is not retained.
+GitHub advertises private max-age=60, making just-created draft visibility
+and mixed offset snapshots plausible, not proven. No claim that parallel
+reads alone caused the refusal.
+
+The new input `continuation_failed_publish_run=52413818344` is fixed and
+requires a newly and separately reviewed protected child, never rerunning
+an old job. Native code reads the exact prior run, sole job, failed step
+and real historical owner approval using the independently authorized
+policy GET path. Historical approval is not current authority: every
+actual mutation still requires the unchanged fresh current-job provider
+policy and genuine owner review. It independently verifies the actual
+pristine numeric draft, original source/tag, complete bounded inventory,
+exact fixed author, title and creation coordinate, and the unchanged
+0.7.17 Latest and three prior asset bytes before any mutation. Existing
+held retained archive/receipt and all proof subjects remain mandatory.
+The normal route still requires target absence and performs its original
+seven fixed writes. The continuation has no create, delete or general
+resume surface: only the previously reviewed three exact uploads,
+immutable non-Latest publication and final Latest selection, all with
+unchanged actual readback/policy fences. A nonempty draft or changed
+history/source/tag/identity refuses before a write.
+
+Only this continuation can discard a duplicate-ID or changed-head listing
+and perform one entirely new sequential no-cache GET observation including
+the closing first-page comparison. The cache request is advisory; the
+same closed row/type, unique ID, exact target, response and 100-page
+bounds still apply and no rows are merged across snapshots. Persistent
+ambiguity, malformed rows, wrong target, HTTP failure or uncertain
+mutation remains a refusal. No write is retried. This remains source-only
+until exact independent review, hosted fixture checks and a new actual
+protected owner approval; never claim publication from the native synthetic
+fixture. Existing flags remain disarmed and no actual continuation is run.

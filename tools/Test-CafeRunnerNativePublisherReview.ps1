@@ -412,7 +412,8 @@ try{
         $h=New-InventoryMatrixFixture 5 10 $fault 5 -CloseHead:$close
         $c=[Net.Http.HttpClient]::new($h,$false);$c.Timeout=[TimeSpan]::FromSeconds(60);$c.MaxResponseContentBufferSize=65536
         try{
-            $expected=if($fault -cin @('Duplicate','Contradiction')){'Runner release inventory ambiguous.'}
+            $expected=if($fault -ceq 'Duplicate'){'Runner release inventory duplicate id.'}
+                elseif($fault -ceq 'Contradiction'){'Runner release inventory ambiguous.'}
                 elseif($fault -ceq 'TargetWrongId'){'Runner release destination occupied or ambiguous.'}
                 elseif($fault -ceq 'HeadChanged'){'Runner release inventory head changed.'}
                 else{'Runner exact authenticated release read refused.'}
@@ -453,21 +454,43 @@ try{
         Add-Sequence $Handler 'GET' 'branches/main' $policyBearer 200 ([pscustomobject]@{name='main';commit=[pscustomobject]@{sha=$source}})
     }
     function Add-DraftRead($Handler,$Pins,[bool]$Draft=$true){
-        Add-Sequence $Handler 'GET' "releases/$fixtureId" $releaseBearer 200 (New-ReleaseFixture $fixtureId $targetTag $targetSource $Draft $Pins)
+        $row=New-ReleaseFixture $fixtureId $targetTag $targetSource $Draft $Pins
+        if($fixtureId -eq 501645908L){
+            $row|Add-Member -NotePropertyName author -NotePropertyValue ([pscustomobject]@{id=41898282L;login='github-actions[bot]'})
+            $row|Add-Member -NotePropertyName created_at -NotePropertyValue '2026-12-27T18:47:25Z'
+            $row|Add-Member -NotePropertyName name -NotePropertyValue 'CafeLauncher Web Runner v0.7.18'
+        }
+        Add-Sequence $Handler 'GET' "releases/$fixtureId" $releaseBearer 200 $row
     }
-    function New-TransactionFixture{
+    function Add-ContinuationHistoryFixture($Handler){
+        $oldSource='cfcaed314b24f11dd67ec779273ef57afad10a2d'
+        $oldRun=[pscustomobject]@{id=52413818344L;workflow_id=472101500L;run_attempt=1;display_title=$evidence.Run.display_title;head_sha=$oldSource;head_branch='main';path='.github/workflows/web-runner-retained-publish.yml';event='workflow_dispatch';status='completed';conclusion='failure';created_at='2026-12-29T00:05:11Z';updated_at='2026-12-29T00:06:44Z';repository=$evidence.Run.repository;head_repository=$evidence.Run.head_repository;actor=$evidence.Run.actor;triggering_actor=$evidence.Run.triggering_actor}
+        $steps=@();$names=@('Set up job','Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1','Acquire and hold exact retained proof, independently verify and run protected transaction','Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1','Complete job');$numbers=@(1,2,3,6,7)
+        for($i=0;$i -lt $names.Count;$i++){$steps+=@([pscustomobject]@{name=$names[$i];number=$numbers[$i];status='completed';conclusion=$(if($i -eq 2){'failure'}else{'success'})})}
+        $job=[pscustomobject]@{id=162132193494L;run_id=52413818344L;run_attempt=1;head_sha=$oldSource;name='publish';status='completed';conclusion='failure';steps=$steps}
+        Add-Sequence $Handler 'GET' 'actions/runs/52413818344' $policyBearer 200 $oldRun
+        Add-Sequence $Handler 'GET' 'actions/runs/52413818344/jobs?filter=all&per_page=100' $policyBearer 200 ([pscustomobject]@{total_count=1;jobs=@($job)})
+        Add-Sequence $Handler 'GET' 'actions/runs/52413818344/approvals' $policyBearer 200 $evidence.Approvals
+    }
+    function New-TransactionFixture([switch]$Continuation){
         $handler=[CafeRunnerSequenceHandler]::new();$newPins=[ordered]@{}
+        if($Continuation){Add-ContinuationHistoryFixture $handler}
         Add-Latest017 $handler
         foreach($name in $fixtureOld.Keys){$p=$fixtureOld[$name];Add-Sequence $handler 'GET' "releases/assets/$($p.Id)" $releaseBearer 200 $fixtureOldData[$name]}
-        Add-Sequence $handler 'GET' "releases/tags/$targetTag" $releaseBearer 404 $null
-        Add-Sequence $handler 'GET' "git/ref/tags/$targetTag" $releaseBearer 404 $null
-        Add-Inventory $handler 0;Add-Gate $handler
-        Add-Sequence $handler 'POST' 'git/refs' $releaseBearer 201 ([pscustomobject]@{ref="refs/tags/$targetTag";object=[pscustomobject]@{type='commit';sha=$targetSource}})
-        Add-TagStep $handler $targetTag $targetSource;Add-Latest017 $handler
-        Add-Sequence $handler 'GET' "releases/tags/$targetTag" $releaseBearer 404 $null
-        Add-Inventory $handler 0;Add-Gate $handler
-        Add-Sequence $handler 'POST' 'releases' $releaseBearer 201 (New-ReleaseFixture $fixtureId $targetTag $targetSource $true $newPins)
-        Add-DraftRead $handler $newPins;Add-Inventory $handler $fixtureId
+        if($Continuation){
+            Add-TagStep $handler $targetTag $targetSource
+            Add-DraftRead $handler $newPins;Add-Inventory $handler $fixtureId
+        }else{
+            Add-Sequence $handler 'GET' "releases/tags/$targetTag" $releaseBearer 404 $null
+            Add-Sequence $handler 'GET' "git/ref/tags/$targetTag" $releaseBearer 404 $null
+            Add-Inventory $handler 0;Add-Gate $handler
+            Add-Sequence $handler 'POST' 'git/refs' $releaseBearer 201 ([pscustomobject]@{ref="refs/tags/$targetTag";object=[pscustomobject]@{type='commit';sha=$targetSource}})
+            Add-TagStep $handler $targetTag $targetSource;Add-Latest017 $handler
+            Add-Sequence $handler 'GET' "releases/tags/$targetTag" $releaseBearer 404 $null
+            Add-Inventory $handler 0;Add-Gate $handler
+            Add-Sequence $handler 'POST' 'releases' $releaseBearer 201 (New-ReleaseFixture $fixtureId $targetTag $targetSource $true $newPins)
+            Add-DraftRead $handler $newPins;Add-Inventory $handler $fixtureId
+        }
         $assetId=999001L
         foreach($name in @('CafeLauncherWebRunner.exe','CafeLauncherWebRunner.exe.sha256','CafeLauncherWebRunner.release.json')){
             Add-Latest017 $handler;Add-TagStep $handler $targetTag $targetSource
@@ -530,6 +553,55 @@ try{
             Assert-Refusal {& $module {param($b,$s,$p,$w,$c,$a) Invoke-CafeRunner018TransactionWithClients $b 1 $s $p $w $c $a} $heldBundle $source $policyBearer $releaseBearer $c $assetClient} 'Runner numeric asset byte readback refused.'
             if($handler.Writes -ne 3 -or $handler.Mismatch){throw 'Asset byte refusal continued or repeated a mutation.'}
         }finally{$c.Dispose();$assetClient.Dispose();$handler.Dispose()}
+        # Exact fixed historical draft continuation: never create a tag/draft,
+        # require actual fresh current gate, and permit exactly 3 uploads/2 PATCH.
+        $fixtureId=501645908L
+        foreach($fault in @('None','WrongHistory','WrongDraft','Nonempty','DuplicateThenClean','PersistentDuplicate','UnknownHistory','FreshReviewMissing','UncertainUpload')){
+            $handler=New-TransactionFixture -Continuation
+            $expect='';$writes=0
+            switch($fault){
+                'WrongHistory' {$handler.Queue.ToArray()[0].Body=$utf8.GetBytes(([Text.Encoding]::UTF8.GetString($handler.Queue.ToArray()[0].Body)).Replace('"run_attempt":1','"run_attempt":2'));$expect='Runner prior exact failed continuation history refused.'}
+                'UnknownHistory' {$handler.Queue.ToArray()[0].Status=404;$expect='Runner exact authenticated provider GET refused.'}
+                'WrongDraft' {foreach($step in $handler.Queue){if($step.Endpoint -ceq "$repo/releases/$fixtureId"){$step.Body=$utf8.GetBytes(([Text.Encoding]::UTF8.GetString($step.Body)).Replace('501645908','501645909'));break}};$expect='Runner exact release row differs.'}
+                'Nonempty' {foreach($step in $handler.Queue){if($step.Endpoint -ceq "$repo/releases/$fixtureId"){$step.Body=$utf8.GetBytes(([Text.Encoding]::UTF8.GetString($step.Body)).Replace('"assets":[]','"assets":[{"id":91}]'));break}};$expect='Runner exact release row differs.'}
+                'FreshReviewMissing' {foreach($step in $handler.Queue){if($step.Endpoint -ceq "$repo/actions/runs/1/approvals"){$step.Body=$utf8.GetBytes('[]');break}};$expect='Runner actual protected provider evidence refused.'}
+                'UncertainUpload' {foreach($step in $handler.Queue){if($step.Method -ceq 'POST'){$step.Status=500;break}};$expect='Exact Runner review mutation refused (HTTP 500); inspect before any new operation.';$writes=1}
+                {$_ -cin @('DuplicateThenClean','PersistentDuplicate')} {
+                    # Corrupt the first pagination cohort's second page by
+                    # duplicating a head row, then optionally supply a complete
+                    # clean sequential 3-page snapshot with closing head.
+                    $original=$handler.Queue.ToArray();$handler.Queue.Clear();$first=-1
+                    for($q=0;$q -lt $original.Count;$q++){if($original[$q].Endpoint -ceq "$repo/releases?per_page=4&page=1"){$first=$q;break}}
+                    if($first -lt 0){throw 'Continuation inventory fixture missing.'}
+                    for($q=0;$q -lt $first;$q++){$handler.Queue.Enqueue($original[$q])}
+                    $headRaw=[Text.Encoding]::UTF8.GetString($original[$first].Body);$head=$headRaw|ConvertFrom-Json
+                    $pageRaw=[Text.Encoding]::UTF8.GetString($original[$first+1].Body);$pageRows=$pageRaw|ConvertFrom-Json;$pageRows[0].id=$head[0].id
+                    $original[$first+1].Body=$utf8.GetBytes((ConvertTo-Json -InputObject @($pageRows) -Depth 20 -Compress))
+                    for($q=$first;$q -le $first+4;$q++){$handler.Queue.Enqueue($original[$q])}
+                    # Preserve exact original head and generate a complete
+                    # replacement sequence; the ambiguous first is discarded.
+                    $inventory=@([pscustomobject]@{id=498859513L;tag_name=$priorTag},[pscustomobject]@{id=$fixtureId;tag_name=$targetTag})
+                    for($q=0;$inventory.Count -lt 10;$q++){$inventory+=@([pscustomobject]@{id=800000L+$q;tag_name="fixture-unrelated-$q"})}
+                    for($page=1;$page -le 3;$page++){
+                        $arr=@(for($q=4*($page-1);$q -lt [Math]::Min(4*$page,$inventory.Count);$q++){$inventory[$q]})
+                        if($fault -ceq 'PersistentDuplicate' -and $page -eq 2){$arr[0]=[pscustomobject]@{id=498859513L;tag_name=$priorTag}}
+                        Add-Sequence $handler 'GET' "releases?per_page=4&page=$page" $releaseBearer 200 $arr
+                        if($fault -ceq 'PersistentDuplicate' -and $page -eq 2){break}
+                    }
+                    if($fault -ceq 'PersistentDuplicate'){$expect='Runner release inventory duplicate id.'}
+                    else{Add-Sequence $handler 'GET' 'releases?per_page=4&page=1' $releaseBearer 200 @($inventory[0..3]);for($q=$first+6;$q -lt $original.Count;$q++){$handler.Queue.Enqueue($original[$q])}}
+                }
+            }
+            $c=[Net.Http.HttpClient]::new($handler,$false);$c.Timeout=[TimeSpan]::FromSeconds(60);$c.MaxResponseContentBufferSize=65536
+            $assetClient=[Net.Http.HttpClient]::new($handler,$false);$assetClient.Timeout=[TimeSpan]::FromSeconds(60);$assetClient.MaxResponseContentBufferSize=4MB
+            try{
+                if($expect){Assert-Refusal {& $module {param($b,$s,$p,$w,$c,$a) Invoke-CafeRunner018TransactionWithClients $b 1 $s $p $w $c $a '52413818344'} $heldBundle $source $policyBearer $releaseBearer $c $assetClient} $expect
+                    if($handler.Writes -ne $writes -or $handler.Mismatch -or $handler.Pending){throw 'Continuation refusal mutated or replayed.'}}
+                else{$result=& $module {param($b,$s,$p,$w,$c,$a) Invoke-CafeRunner018TransactionWithClients $b 1 $s $p $w $c $a '52413818344'} $heldBundle $source $policyBearer $releaseBearer $c $assetClient
+                    if($result.Status -cne 'ImmutableRunnerLatestReadbackVerified' -or $result.ReleaseId -ne $fixtureId -or $handler.Writes -ne 5 -or $handler.Queue.Count -ne 0 -or $handler.Mismatch -or $handler.Pending){throw 'Exact continuation sequence differs.'}}
+            }catch{Write-Host ('Continuation fixture '+$fault+' Calls='+$handler.Calls+' Writes='+$handler.Writes+' Mismatch='+$handler.Mismatch);throw}finally{$c.Dispose();$assetClient.Dispose();$handler.Dispose()}
+        }
+        Write-Host 'PASS: exact empty-draft continuation with current owner review gate; five fixed writes only, no create/delete; one fresh sequential snapshot on raced duplicates; persistent ambiguity and wrong history/draft refused without mutation.'
     }finally{& $module {param($p) $script:Runner017Pins=$p} $actualPrior}
     'PASS: disarmed native exact held bundle, proof argv, numeric mutations, no redirect/retry, strict reply and default-off no-authority gate.'
 }finally{
