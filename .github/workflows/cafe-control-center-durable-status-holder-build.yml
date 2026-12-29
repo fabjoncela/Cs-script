@@ -1,0 +1,106 @@
+name: Control Center durable status holder review build
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cafe-control-center-durable-status-holder-build.yml'
+      - 'launcher/control-center/*DurableStatusHolder*'
+      - 'launcher/control-center/*DurableStatusDiagnostics*'
+      - 'launcher/control-center/*DurableStatusLaunch*'
+      - 'launcher/control-center/native/ManagedReleaseFixtureEvidence.psm1'
+  workflow_dispatch:
+    inputs:
+      approved_source_sha:
+        description: Exact reviewed holder workflow source on main (40 lowercase hex)
+        required: true
+        type: string
+      approved_native_plan_sha256:
+        description: Independent exact reviewed native input plan SHA-256 (64 lowercase hex)
+        required: true
+        type: string
+      native_input_plan_json:
+        description: Exact canonical compact JSON for actual retained native run/artifact/archive/3 files
+        required: true
+        type: string
+      confirmation:
+        description: BUILD-DURABLE-STATUS-HOLDER-NO-INSTALL
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: cafe-center-durable-status-holder-review-build
+  cancel-in-progress: false
+jobs:
+  source-fixtures:
+    if: github.repository == 'fabjoncela/Cs-script' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: windows-2025
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Closed diagnostic receipt and bounded history fixture
+        shell: powershell
+        run: ./launcher/control-center/Test-CafeCenterDurableStatusDiagnosticsReview.ps1
+      - name: Exact source composition and hidden holder form/refusal fixture
+        shell: powershell
+        run: ./launcher/control-center/Test-CafeCenterDurableStatusHolderReview.ps1
+      - name: Disarmed ordinary Settings and tray route fixture
+        shell: powershell
+        run: ./launcher/control-center/Test-CafeCenterDurableStatusLaunchRouteReview.ps1
+      - name: Fixed hosted metadata, ZIP and non-dispatch guard review
+        shell: pwsh
+        run: ./launcher/control-center/Test-CafeCenterDurableStatusHolderHostedReview.ps1
+  candidate:
+    # Build/attest only. No production environment, publish, owner capture,
+    # installation, shortcut, startup change, pairing or operational control.
+    if: github.repository == 'fabjoncela/Cs-script' && github.actor == 'fabjoncela' && github.actor_id == '99296979' && github.triggering_actor == 'fabjoncela' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.sha == inputs.approved_source_sha && inputs.confirmation == 'BUILD-DURABLE-STATUS-HOLDER-NO-INSTALL'
+    needs: source-fixtures
+    runs-on: windows-2025
+    timeout-minutes: 12
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+      attestations: write
+    env:
+      APPROVED_HOLDER_SOURCE: ${{ inputs.approved_source_sha }}
+      APPROVED_NATIVE_PLAN_SHA: ${{ inputs.approved_native_plan_sha256 }}
+      CAFE_DURABLE_NATIVE_PLAN: ${{ inputs.native_input_plan_json }}
+      CAFE_DURABLE_HOLDER_CONFIRMATION: ${{ inputs.confirmation }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Acquire exact independently reviewed native host and unchanged companion inputs
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./launcher/control-center/Prepare-CafeCenterDurableStatusHolderBuild.ps1
+      - name: Verify actual held cryptographic proofs and generate exact holder source
+        id: build
+        shell: powershell
+        run: ./launcher/control-center/Build-CafeCenterDurableStatusHolderReview.ps1
+      - name: Attest generated durable holder subject only
+        id: proof
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-path: ${{ steps.build.outputs.holder_dir }}/CafeControlCenterDurableStatusHolder.ps1
+      - name: Independently verify exact holder proof and closed two-file inventory
+        shell: powershell
+        env:
+          BUNDLE: ${{ steps.proof.outputs.bundle-path }}
+          HOLDER_DIR: ${{ steps.build.outputs.holder_dir }}
+          HOLDER_SHA: ${{ steps.build.outputs.holder_sha }}
+          HOLDER_BYTES: ${{ steps.build.outputs.holder_bytes }}
+        run: ./launcher/control-center/Verify-CafeCenterDurableStatusHolderProofReview.ps1
+      - name: Retain exact independently attested holder, not admitted or installed
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cafe-control-center-durable-status-holder-not-installed-${{ github.run_id }}
+          path: |
+            ${{ steps.build.outputs.holder_dir }}/CafeControlCenterDurableStatusHolder.ps1
+            ${{ steps.build.outputs.holder_dir }}/durable-holder-proof.jsonl
+          overwrite: false
+          retention-days: 7
+          if-no-files-found: error

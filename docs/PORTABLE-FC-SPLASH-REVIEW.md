@@ -74,3 +74,27 @@ The following explanatory comments are preserved verbatim from reviewed source; 
     # Temporarily disabled until active NVIDIA selection can be verified.
     # No PhysX registry writes, helper elevation, GPU lookup or UI action.
 ```
+
+## Exact managed FC Core 29.1 admission (review only)
+
+The combined tagged source `1e6552b007500252e623d8bafd2402e7745ea643` and
+owner build [52410265135](https://github.com/fabjoncela/Cs-script/actions/runs/52410265135)
+completed the selected four fixture shards, aggregate, runtime and Setup
+proofs (no publication). The exact runtime and Setup archives were independently
+read, SHA-256 checked, cryptographically verified with the pinned trusted
+verifier/root and byte-compared against an independent local scratch build.
+The prior public Core 28.4 Runtime and Setup (release IDs 501442772 and
+501443487) were independently resolved to exact direct source `b06dada5...`,
+immutable metadata and all five exact public file bytes and native proofs.
+
+The independent comparator has a distinct exact 29.1 diagnostic lane, using
+this published 28.4 pair as baseline, not historical 28.2. Existing hosted
+standard-user Setup, immutable baseline, no-credential and source/receipt
+checks are unchanged. All three first/repeat starts per version must reach
+fresh Backend and ownerless exact main HWND, and at least one candidate
+native FC observation must precede its measured main-visible time. Missed
+polling/suppression stays NotObserved/Unavailable and is not accepted as
+observed. It retains all nine timing/stage rows and three closed native FC
+rows in the separate `IndependentCoreManagedSplashComparisonReviewOnly`
+receipt; no Setup or runtime publication authority follows. Actual hosted
+startup and shell taskbar presentation remain unverified until observed.
