@@ -1,0 +1,110 @@
+name: Starter preservation native observer build review
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cafe-starter-preservation-native-observer-build.yml'
+      - 'home-remote/managed/native/Prepare-NativeStarterObserverBuild.ps1'
+      - 'home-remote/managed/native/Build-NativeStarterObserverReadOnly.ps1'
+      - 'home-remote/managed/native/Test-NativeStarterPreservationSource.ps1'
+      - 'home-remote/managed/native/NativeStarterPreservation*'
+      - 'home-remote/managed/CafeStarterPreservationPreflightReview.psm1'
+  workflow_dispatch:
+    inputs:
+      approved_source_sha:
+        description: Exact reviewed main commit for separate read-only native observer
+        required: true
+        type: string
+      confirmation:
+        description: Type BUILD-STARTER-PREFLIGHT-NO-PUBLISH
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  source-fixtures:
+    if: github.repository == 'fabjoncela/Cs-script'
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Parse fixed build source and refuse non-dispatch retention
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $native=Join-Path $env:GITHUB_WORKSPACE 'home-remote/managed/native'
+          foreach($file in 'Prepare-NativeStarterObserverBuild.ps1','Build-NativeStarterObserverReadOnly.ps1','Test-NativeStarterPreservationSource.ps1','NativeStarterPreservationAdapter.ps1'){
+            $t=$null;$e=$null;$null=[Management.Automation.Language.Parser]::ParseFile((Join-Path $native $file),[ref]$t,[ref]$e)
+            if($e.Count){throw 'Observer build source does not parse.'}
+          }
+          if($env:GITHUB_EVENT_NAME -ceq 'pull_request'){
+            $expect='Exact reviewed hosted-main Starter observer build only.'
+            $refused=$false;try{& (Join-Path $native 'Prepare-NativeStarterObserverBuild.ps1')}catch{$refused=$_.Exception.Message -ceq $expect};if(-not $refused){throw 'Non-dispatch source prepared input.'}
+            $refused=$false;try{& (Join-Path $native 'Build-NativeStarterObserverReadOnly.ps1')}catch{$refused=$_.Exception.Message -ceq $expect};if(-not $refused){throw 'Non-dispatch source retained build.'}
+            $refused=$false;try{& (Join-Path $native 'Test-NativeStarterPreservationSource.ps1') -ControllerProof 'absent.fixture' -RetainHostedBuild}catch{$refused=$_.Exception.Message -ceq $expect};if(-not $refused){throw 'Non-dispatch fixture retained build.'}
+          }
+  candidate:
+    # Build-only fixed read-only native host. Never invokes the owner operation.
+    if: github.repository == 'fabjoncela/Cs-script' && github.actor == 'fabjoncela' && github.triggering_actor == 'fabjoncela' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.sha == inputs.approved_source_sha && inputs.confirmation == 'BUILD-STARTER-PREFLIGHT-NO-PUBLISH'
+    needs: source-fixtures
+    runs-on: windows-2025
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Acquire exact archived Controller and Starter proofs and immutable Home29.3
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APPROVED_SOURCE: ${{ inputs.approved_source_sha }}
+          CAFE_STARTER_OBSERVER_BUILD: ${{ inputs.confirmation }}
+        run: ./home-remote/managed/native/Prepare-NativeStarterObserverBuild.ps1
+      - name: Independently verify exact proofs and retain the closed native fixture build
+        id: build
+        shell: powershell
+        env:
+          APPROVED_SOURCE: ${{ inputs.approved_source_sha }}
+          CAFE_STARTER_OBSERVER_BUILD: ${{ inputs.confirmation }}
+        run: ./home-remote/managed/native/Build-NativeStarterObserverReadOnly.ps1
+      - name: Attest only the exact native observer build-only executable
+        id: proof
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-path: ${{ runner.temp }}/CafeStarterPreservationNativeObserver/CafeStarterPreservationNativeObserver.exe
+      - name: Verify exact native observer proof and closed artifact
+        shell: powershell
+        env:
+          BUNDLE: ${{ steps.proof.outputs.bundle-path }}
+          APPROVED_HOST_HASH: ${{ steps.build.outputs.sha256 }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $out=Join-Path $env:RUNNER_TEMP 'CafeStarterPreservationNativeObserver'
+          $asset=Join-Path $out 'CafeStarterPreservationNativeObserver.exe';$proof=Join-Path $out 'starter-observer-proof.jsonl'
+          $trust=Join-Path $env:RUNNER_TEMP 'CafeStarterObserverExactInputs\trust'
+          $verifier=Join-Path $trust 'gh.exe';$root=Join-Path $trust 'trusted-root.jsonl'
+          if($env:APPROVED_HOST_HASH -cnotmatch '\A[a-f0-9]{64}\z' -or (Get-FileHash -LiteralPath $asset).Hash.ToLowerInvariant() -cne $env:APPROVED_HOST_HASH -or (Get-FileHash -LiteralPath $verifier).Hash.ToLowerInvariant() -cne '0f91a3524706cd8dd4842ba269d972952683e5380dbf73c86330195e7a6e8cab' -or (Get-FileHash -LiteralPath $root).Hash.ToLowerInvariant() -cne '5c2561eca7f9788cc64936d823f42674c793ffabd41a345ef78dfad111881940'){throw 'Exact observer or trust bytes changed.'}
+          $signature=Get-AuthenticodeSignature -LiteralPath $verifier
+          if($signature.Status -ne 'Valid' -or $signature.SignatureType -ne 'Authenticode' -or -not $signature.SignerCertificate){throw 'Independent verifier signature rejected.'}
+          [IO.File]::Copy($env:BUNDLE,$proof,$false)
+          if((Get-Item -LiteralPath $proof).Length -lt 1 -or (Get-Item -LiteralPath $proof).Length -gt 4MB){throw 'Proof length rejected.'}
+          & $verifier attestation verify $asset --bundle $proof --custom-trusted-root $root --repo 'fabjoncela/Cs-script' --signer-workflow 'fabjoncela/Cs-script/.github/workflows/cafe-starter-preservation-native-observer-build.yml' --signer-digest $env:GITHUB_SHA --source-ref 'refs/heads/main' --source-digest $env:GITHUB_SHA --cert-oidc-issuer 'https://token.actions.githubusercontent.com' --predicate-type 'https://slsa.dev/provenance/v1' --deny-self-hosted-runners --hostname github.com
+          $proofExit=$LASTEXITCODE;$names=@((Get-ChildItem -LiteralPath $out -Force).Name | Sort-Object) -join ','
+          if($proofExit -or (Get-FileHash -LiteralPath $asset).Hash.ToLowerInvariant() -cne $env:APPROVED_HOST_HASH -or $names -cne 'CafeStarterPreservationNativeObserver.exe,starter-observer-proof.jsonl'){throw 'Exact observer build-only proof rejected.'}
+          Write-Host ('Native observer build-only SHA256: '+$env:APPROVED_HOST_HASH)
+      - name: Retain only observer and proof, never publish or install
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cafe-starter-preservation-native-observer-not-installed-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/CafeStarterPreservationNativeObserver/CafeStarterPreservationNativeObserver.exe
+            ${{ runner.temp }}/CafeStarterPreservationNativeObserver/starter-observer-proof.jsonl
+          overwrite: false
+          retention-days: 7
+          if-no-files-found: error
