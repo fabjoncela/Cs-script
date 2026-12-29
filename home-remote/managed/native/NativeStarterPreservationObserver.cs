@@ -71,8 +71,8 @@ namespace CafeLauncher.CenterNative {
     }
     internal static class NativeStarterPreservationObserver {
         internal static readonly string[][] Rows = {
-            new [] {"home-remote/managed/native/NativeStarterPreservationAdapter.ps1", "7627", "d66d2f8976cc08e0ad1299225e503941bb6b8f6dbd4c445d6345876ee7da1e95"},
-            new [] {"home-remote/managed/CafeStarterPreservationPreflightReview.psm1", "21155", "68174952833f0768146b2f0bfd8bb7cd56eb68b773184cca01d34ad6d19e355e"},
+            new [] {"home-remote/managed/native/NativeStarterPreservationAdapter.ps1", "13953", "d5d0e0bd3515992ec1b210d9e84dbc0be6e8cfec5b0c4f3a485163bfb27a1609"},
+            new [] {"home-remote/managed/CafeStarterPreservationPreflightReview.psm1", "21981", "dcfddf79a75084ed6f55d65e9a702a3c2428de670b110ccb2d4de4166d38a851"},
             new [] {"home-remote/managed/CafeManagedGitHubHomeSignIn.psm1", "296986", "de010005b5b675c6d97c5e592db27080f4e1a31203464c1591ae116efd107022"},
             new [] {"home-remote/managed/CafeManagedCore.psm1", "25939", "a63567d7d3806f7d860381a56b9db6512dc4695371ca14ae7cdb70f343346c0e"},
             new [] {"home-remote/managed/CafeManagedBootstrapProvision.psm1", "27209", "c4822639eafbafa448d10aa0e630203a829ace5eae8df78fa023339c1413c349"},
@@ -124,6 +124,78 @@ namespace CafeLauncher.CenterNative {
                 if ((attrs & FileAttributes.ReparsePoint)!=0 ||
                     ((attrs & FileAttributes.Directory)!=0)!=(current!=path))
                     throw new InvalidDataException("Redirected interpreter.");
+            }
+        }
+
+        // Exact bounded protocol. Unrecognized output is never echoed.
+        private static bool IsDeferredObservation(int exitCode, string response) {
+            if (exitCode != 71 || response == null) return false;
+            const string prefix = "StarterPreservationDeferredNoAuthority:";
+            const string suffix = "\r\n";
+            if (!response.StartsWith(prefix,StringComparison.Ordinal) ||
+                !response.EndsWith(suffix,StringComparison.Ordinal)) return false;
+            string stage = response.Substring(prefix.Length,response.Length-prefix.Length-suffix.Length);
+            switch(stage) {
+                case "OldStatus":
+                case "HeldBoot":
+                case "ConsentDeclined":
+                case "ConsentMalformed":
+                case "LocalNativeBootUnavailableNoAuthority":
+                case "LocalNativeOwnerUnavailableNoAuthority":
+                case "LocalNativeBootChangedNoAuthority":
+                case "LocalNativeFenceUnavailableNoAuthority":
+                case "LocalNativeControllerChangedNoAuthority":
+                case "LocalNativeQuiescenceUnavailableNoAuthority":
+                case "LocalNativeEvidenceUnavailableNoAuthority":
+                case "LocalNoAuthority":
+                case "LocalInventoryRefused":
+                case "LocalPublicEvidenceRefused":
+                case "LocalProtectedEvidenceRefused":
+                case "LocalEvidenceChanged":
+                case "LocalEvidenceUnavailable":
+                case "LocalBackendObservationUnavailableNoAuthority":
+                case "FinalNativeBootUnavailableNoAuthority":
+                case "FinalNativeOwnerUnavailableNoAuthority":
+                case "FinalNativeBootChangedNoAuthority":
+                case "FinalNativeFenceUnavailableNoAuthority":
+                case "FinalNativeControllerChangedNoAuthority":
+                case "FinalNativeQuiescenceUnavailableNoAuthority":
+                case "FinalNativeEvidenceUnavailableNoAuthority":
+                case "FinalNoAuthority":
+                case "FinalInventoryRefused":
+                case "FinalPublicEvidenceRefused":
+                case "FinalProtectedEvidenceRefused":
+                case "FinalEvidenceChanged":
+                case "FinalEvidenceUnavailable":
+                case "FinalBackendObservationUnavailableNoAuthority":
+                case "LocalUnknown":
+                case "FinalUnknown":
+                case "OldStatusHomeStatusUnavailable":
+                case "OldStatusHomeRecoveryRequired":
+                case "OldStatusHomeRouteChanged":
+                case "OldStatusHomeStateChanged":
+                case "OldStatusVersionMismatch":
+                case "HeldBootNotAuthorized":
+                case "HeldBootRecoveryRequired":
+                case "HeldBootNoGitHubEnrollment":
+                case "HeldBootStartupRouteChanged":
+                case "HeldBootRuntimeNotVerified":
+                case "LocalNativeQuiescenceSeedRejected":
+                case "LocalNativeQuiescenceAgentGateUnavailable":
+                case "LocalNativeQuiescenceRecoveryMarkerGateRefused":
+                case "LocalNativeQuiescenceBrokerGateRefused":
+                case "LocalNativeQuiescenceTaskPresent":
+                case "LocalNativeQuiescenceTaskUnknown":
+                case "LocalNativeQuiescenceMigrationGateRefused":
+                case "FinalNativeQuiescenceSeedRejected":
+                case "FinalNativeQuiescenceAgentGateUnavailable":
+                case "FinalNativeQuiescenceRecoveryMarkerGateRefused":
+                case "FinalNativeQuiescenceBrokerGateRefused":
+                case "FinalNativeQuiescenceTaskPresent":
+                case "FinalNativeQuiescenceTaskUnknown":
+                case "FinalNativeQuiescenceMigrationGateRefused":
+                    return true;
+                default: return false;
             }
         }
 
@@ -193,7 +265,7 @@ namespace CafeLauncher.CenterNative {
                         if(remaining<=0 || !err.Wait(remaining) || err.Result!=0) return 70;
                         string response=new string(buffer,0,count);
                         if(child.ExitCode==0 && response=="StarterPreservationPreflightOnly\r\n") {Console.WriteLine("StarterPreservationPreflightOnly"); return 0;}
-                        if(child.ExitCode==71 && response=="StarterPreservationDeferredNoAuthority\r\n") {Console.WriteLine("StarterPreservationDeferredNoAuthority"); return 71;}
+                        if(IsDeferredObservation(child.ExitCode,response)) {Console.Write(response); return 71;}
                         Console.WriteLine("StarterPreservationRefusedNoAuthority"); return 72;
                     }
                 }

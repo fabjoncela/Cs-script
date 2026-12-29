@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 param([Parameter(Mandatory)][string]$ControllerProof,[switch]$RetainHostedBuild)
 # Source/bundle fixture only. Never run the actual owner operation.
 Set-StrictMode -Version Latest
@@ -19,9 +19,9 @@ if($RetainHostedBuild){
 $adapter=Join-Path $PSScriptRoot 'NativeStarterPreservationAdapter.ps1';$tokens=$null;$errors=$null
 $ast=[Management.Automation.Language.Parser]::ParseFile($adapter,[ref]$tokens,[ref]$errors)
 if($errors.Count){throw 'Adapter parse failed.'}
-$fn=@($ast.FindAll({param($a) $a -is [Management.Automation.Language.FunctionDefinitionAst] -and $a.Name -ceq 'Invoke-StarterPreservationObservationSequence'},$false))
-if($fn.Count -ne 1){throw 'Exact adapter control sequence missing.'}
-. ([scriptblock]::Create($fn[0].Extent.Text))
+$fn=@($ast.FindAll({param($a) $a -is [Management.Automation.Language.FunctionDefinitionAst] -and $a.Name -cin @('Get-StarterPreservationDeferredStage','Test-StarterPreservationDeferredStage','Get-StarterPreservationAdmissionStage','Invoke-StarterPreservationObservationSequence')},$false))
+if($fn.Count -ne 4){throw 'Exact adapter control sequence missing.'}
+foreach($f in $fn){. ([scriptblock]::Create($f.Extent.Text))}
 function Assert-Sequence($First,$Final,$Approve,[string]$Status,[string]$Order){
     $seen=[Collections.Generic.List[string]]::new()
     $observe={param($b,$read) if($read){$seen.Add('final');return $Final};$seen.Add('local');return $First}.GetNewClosure()
@@ -30,10 +30,32 @@ function Assert-Sequence($First,$Final,$Approve,[string]$Status,[string]$Order){
     if($actual -cne $Status -or ($seen -join ',') -cne $Order){throw 'Adapter consent/order category mismatch.'}
 }
 Assert-Sequence 'LocalNativeEvidenceVerifiedNoAuthority' 'StarterPreservationPreflightOnly' $true 'StarterPreservationPreflightOnly' 'local,consent,final'
-Assert-Sequence 'LocalNativeEvidenceVerifiedNoAuthority' 'StarterPreservationPreflightOnly' $false 'StarterPreservationDeferredNoAuthority' 'local,consent'
-Assert-Sequence 'NativeEvidenceUnavailableNoAuthority' 'StarterPreservationPreflightOnly' $true 'StarterPreservationDeferredNoAuthority' 'local'
-Assert-Sequence 'LocalNativeEvidenceVerifiedNoAuthority' 'NativeEvidenceUnavailableNoAuthority' $true 'StarterPreservationDeferredNoAuthority' 'local,consent,final'
-Assert-Sequence 'LocalNativeEvidenceVerifiedNoAuthority' 'StarterPreservationPreflightOnly' 'yes' 'StarterPreservationDeferredNoAuthority' 'local,consent'
+$prefix='StarterPreservationDeferredNoAuthority:'
+$categories=@('NativeBootUnavailableNoAuthority','NativeOwnerUnavailableNoAuthority','NativeBootChangedNoAuthority','NativeFenceUnavailableNoAuthority','NativeControllerChangedNoAuthority','NativeQuiescenceUnavailableNoAuthority','NativeEvidenceUnavailableNoAuthority','NoAuthority','InventoryRefused','PublicEvidenceRefused','ProtectedEvidenceRefused','EvidenceChanged','EvidenceUnavailable','BackendObservationUnavailableNoAuthority','NativeQuiescenceSeedRejected','NativeQuiescenceAgentGateUnavailable','NativeQuiescenceRecoveryMarkerGateRefused','NativeQuiescenceBrokerGateRefused','NativeQuiescenceTaskPresent','NativeQuiescenceTaskUnknown','NativeQuiescenceMigrationGateRefused')
+$stages=@('OldStatus','HeldBoot','ConsentDeclined','ConsentMalformed','LocalUnknown','FinalUnknown')
+foreach($case in @(@('OldStatus',@('HomeStatusUnavailable','HomeRecoveryRequired','HomeRouteChanged','HomeStateChanged','VersionMismatch')),@('HeldBoot',@('NotAuthorized','RecoveryRequired','NoGitHubEnrollment','StartupRouteChanged','RuntimeNotVerified')))){
+    foreach($category in $case[1]){
+        $stage=$case[0]+$category
+        if((Get-StarterPreservationAdmissionStage $case[0] $category) -cne ($prefix+$stage)){throw 'Admission enum mismatch.'}
+        $stages+=$stage
+    }
+    if((Get-StarterPreservationAdmissionStage $case[0] 'untrusted response') -cne ($prefix+$case[0])){throw 'Unknown admission reason leaked.'}
+}
+Assert-Sequence 'LocalNativeEvidenceVerifiedNoAuthority' 'StarterPreservationPreflightOnly' $false ($prefix+'ConsentDeclined') 'local,consent'
+Assert-Sequence 'LocalNativeEvidenceVerifiedNoAuthority' 'StarterPreservationPreflightOnly' 'yes' ($prefix+'ConsentMalformed') 'local,consent'
+foreach($category in $categories){
+    Assert-Sequence $category 'StarterPreservationPreflightOnly' $true ($prefix+'Local'+$category) 'local'
+    Assert-Sequence 'LocalNativeEvidenceVerifiedNoAuthority' $category $true ($prefix+'Final'+$category) 'local,consent,final'
+    $stages+=@(('Local'+$category),('Final'+$category))
+}
+foreach($unknown in @('invented reason','C:\private\secret',('a'*1024),$null,@('NativeBootUnavailableNoAuthority','NativeOwnerUnavailableNoAuthority'))){
+    Assert-Sequence $unknown 'StarterPreservationPreflightOnly' $true ($prefix+'LocalUnknown') 'local'
+    Assert-Sequence 'LocalNativeEvidenceVerifiedNoAuthority' $unknown $true ($prefix+'FinalUnknown') 'local,consent,final'
+}
+foreach($stage in $stages){if(-not (Test-StarterPreservationDeferredStage ($prefix+$stage))){throw 'Adapter enum missing.'}}
+foreach($badResult in @($prefix,($prefix+'Invented'),($prefix+'OldStatus'+[char]10+'secret'),@($prefix+'OldStatus',$prefix+'HeldBoot'))){
+    if(Test-StarterPreservationDeferredStage $badResult){throw 'Adapter admitted malformed diagnostic.'}
+}
 $resources=@();$leases=[Collections.Generic.List[IO.FileStream]]::new();$temp=Join-Path ([IO.Path]::GetTempPath()) ('CafeStarterNativeObserverFixture-'+[guid]::NewGuid().ToString('N'));$cleanup=$false
 try{
     [void][IO.Directory]::CreateDirectory($temp)
@@ -54,6 +76,18 @@ try{
     & $csc /nologo /target:exe /platform:x64 "/out:$exe" @sources @resources
     if($LASTEXITCODE){throw 'Native exact source compile failed.'}
     if((& $exe '--verify-fixed-bundle') -cne 'StarterPreservationBundleVerifiedNoAuthority' -or $LASTEXITCODE){throw 'Exact bundle read failed.'}
+    # Invoke only the pure native protocol predicate on assembly bytes, never
+    # the native actual owner entrypoint or any live owner/UI/network route.
+    $assembly=[Reflection.Assembly]::Load([IO.File]::ReadAllBytes($exe))
+    $predicate=$assembly.GetType('CafeLauncher.CenterNative.NativeStarterPreservationObserver',$true).GetMethod('IsDeferredObservation',[Reflection.BindingFlags]'NonPublic,Static')
+    foreach($stage in $stages){
+        $response=$prefix+$stage+"`r`n"
+        if(-not $predicate.Invoke($null,@(71,$response)) -or $predicate.Invoke($null,@(0,$response))){throw 'Native enum/exit mismatch.'}
+    }
+    foreach($badResponse in @($prefix,($prefix+'Unknown'+"`r`n"),($prefix+'OldStatus'+"`n"),($prefix+'OldStatus'+"`r`n"+'secret'),($prefix+'oldstatus'+"`r`n"),('a'*129))){
+        if($predicate.Invoke($null,@(71,$badResponse))){throw 'Native admitted malformed diagnostic.'}
+    }
+
     foreach($arg in @('--stage','--activate','--restore','--install','--verify-owner')){& $exe $arg;if($LASTEXITCODE -ne 64){throw 'Non-observer command admitted.'}}
     & $exe '--verify-fixed-bundle' 'extra';if($LASTEXITCODE -ne 64){throw 'Extra args admitted.'}
     $short=@($resources|Select-Object -First 20)

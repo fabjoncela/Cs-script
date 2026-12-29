@@ -211,24 +211,35 @@ function Invoke-CafeDormantPreservationOwnerPreflight($Boot,[switch]$ReadBackend
         $pairTag=Get-CafeDormantEvidenceHash $pair 1 16KB
         $migrationContext=& $migration {param($m,$r,$o,$p,$c) Get-CafeStarterMigrationIdentity $m $r $o $p $c} $managed $remote $owner $pairTag $script:Controller
         $first=$script:First;$markerCommand=$ExecutionContext.InvokeCommand.GetCommand('Test-CafeDormantRecoveryMarkersAbsent',[Management.Automation.CommandTypes]::Function)
+        $gate=[ordered]@{Category='NativeQuiescenceUnavailableNoAuthority'}
         $fresh={
             try{
+                $gate.Category='NativeQuiescenceSeedRejected'
                 if(-not (& $first {param($b,$c,$r) Test-CafeStarterSeedAuthority $b $c $r -Dormant} $Boot $context $record)){return $false}
+                $gate.Category='NativeQuiescenceAgentGateUnavailable'
                 if(-not (& $life {param($o) Test-CafeInitialOwnerAgentGates $o} $owner)){return $false}
+                $gate.Category='NativeQuiescenceRecoveryMarkerGateRefused'
                 if(-not (& $markerCommand $managed)){return $false}
+                $gate.Category='NativeQuiescenceBrokerGateRefused'
                 $list=@([Diagnostics.Process]::GetProcessesByName('CafeHomeStartBroker'))
                 try{if($list.Count){return $false}}finally{foreach($p in $list){$p.Dispose()}}
+                $gate.Category='NativeQuiescenceTaskUnknown'
                 $service=New-Object -ComObject Schedule.Service;$service.Connect();$folder=$service.GetFolder('\')
-                try{$null=$folder.GetTask('\CafeLauncherManagedHomeStarter');return $false}
+                try{$null=$folder.GetTask('\CafeLauncherManagedHomeStarter');$gate.Category='NativeQuiescenceTaskPresent';return $false}
                 catch [Runtime.InteropServices.COMException]{if(($_.Exception.HResult -band 65535) -ne 2){return $false}}
+                $gate.Category='NativeQuiescenceMigrationGateRefused'
                 return ((& $migration {param($m) Get-CafeStarterMigrationEnrollmentGate $m} $migrationContext) -ceq 'HistoricalRetiredReviewed')
             }catch{return $false}
         }.GetNewClosure()
-        if(-not (& $fresh)){return 'NativeQuiescenceUnavailableNoAuthority'}
+        if(-not (& $fresh)){return $gate.Category}
         $observationClock=[Diagnostics.Stopwatch]::StartNew()
         $local=Open-CafeDormantPreservationEvidence $managed $remote $record $pair $fresh -ReadBackend:$ReadBackend
         $expected=if($ReadBackend){'LocalAndBackendEvidenceVerifiedNoAuthority'}else{'LocalProtectedEvidenceVerifiedNoAuthority'}
-        if($local -cne $expected -or -not (& $fresh) -or
+        if($local -cne $expected){
+            if($local -is [string] -and $local -cin @('NoAuthority','InventoryRefused','PublicEvidenceRefused','ProtectedEvidenceRefused','EvidenceChanged','EvidenceUnavailable','BackendObservationUnavailableNoAuthority')){return $local}
+            return 'NativeEvidenceUnavailableNoAuthority'
+        }
+        if(-not (& $fresh) -or
            (Get-CafeDormantEvidenceHash $pair 1 16KB) -cne $pairTag -or (Get-CafeDormantEvidenceHash $controller 1 32MB) -cne $script:Controller -or $observationClock.ElapsedMilliseconds -gt 10000){return 'NativeEvidenceUnavailableNoAuthority'}
         return (Get-CafeDormantPreflightResult $local ([bool]$ReadBackend) $true)
     }catch{return 'NativeEvidenceUnavailableNoAuthority'}
