@@ -13971,21 +13971,11 @@ if([Windows.Forms.SystemInformation]::HighContrast){
     }
 }
 
-$toolsGrid=New-Object System.Windows.Forms.TableLayoutPanel
-$toolsGrid.Dock='Fill'
-$toolsGrid.RowCount=2
-$toolsGrid.ColumnCount=1
-$toolsGrid.Padding=New-Object System.Windows.Forms.Padding(16)
-[void]$toolsGrid.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Absolute',54)))
-[void]$toolsGrid.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Percent',100)))
-$toolsGrid.Controls.Add((New-CafeLabel -Text 'TOOLS & APPLICATIONS   |   Separate from profiles' -FontSize 13 -Strong),0,0)
-$utilities.Controls.Add($toolsGrid)
-$toolsFlow=New-Object System.Windows.Forms.FlowLayoutPanel
-$toolsFlow.Dock='Fill'
-$toolsFlow.AutoScroll=$true
-$toolsFlow.WrapContents=$true
-$toolsGrid.Controls.Add($toolsFlow,0,1)
 Complete-CafeTimingOperation -Id $script:DashboardLayoutTimingId -Outcome 'Success'
+$script:ToolsPageInitialized=$false
+$script:ToolsPagePlaceholder=New-CafeLabel -Text 'Tools and applications load when you open this tab.' -FontSize 10
+$script:ToolsPagePlaceholder.Dock='Fill'
+$utilities.Controls.Add($script:ToolsPagePlaceholder)
 
 $script:DashboardHelpersTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Dashboard helper setup' -Group Startup
 function New-Tile {
@@ -14004,7 +13994,7 @@ function New-Tile {
 			}
 		}.GetNewClosure())
 		$button.Size=New-Object System.Drawing.Size(198,58)
-		$toolsFlow.Controls.Add($button)
+		$script:ToolsFlow.Controls.Add($button)
 }
 function Set-CafeDashboardCardText {
     param([string]$State,[string]$Step,[string]$Result)
@@ -14115,7 +14105,14 @@ function Invoke-CafeProfileDashboardAction($Button){
     if($actionCardEnabled){try{
         $script:DashboardActionCardState=@{Action=[string]$Button.Tag;Profile=$selectedProfile;Finished=$false}
         $script:DashboardActionCardAction.Text=$oldText+' | '+$selectedProfile
-        Set-CafeDashboardCardText 'RUNNING' 'Preparing action...' ''
+        $checkText=switch([string]$Button.Tag){
+            'Apply' {'Checking the current profile and local prerequisites...'}
+            'Graphics' {'Checking the current graphics preset and display requirements...'}
+            'Play' {'Checking the current profile, Steam session, and CS2 prerequisites...'}
+            'DoAll' {'Checking the current profile, Steam, and FACEIT prerequisites...'}
+            default {'Checking current prerequisites...'}
+        }
+        Set-CafeDashboardCardText 'RUNNING' $checkText ''
         $ownedCardContext=$script:DashboardActionCardState
         $ownedCardUpdate=(Get-Command Update-CafeDashboardActionCardObservation -CommandType Function -ErrorAction Stop).ScriptBlock
         $script:DashboardActionCardObserver={param($event,$run,$state,$text)& $ownedCardUpdate $event $run $state $text $ownedCardContext}.GetNewClosure()
@@ -14232,7 +14229,8 @@ function Show-CafeStartupApiTimings {
 }
 Complete-CafeTimingOperation -Id $script:DashboardHelpersTimingId -Outcome 'Success'
 
-$script:DashboardActionTilesTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Dashboard action tiles' -Group Startup
+$script:BuildCafeActionTiles={
+$script:DashboardActionTilesTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Dashboard action tiles' -Group Later
 New-Tile "LAUNCH ALL" 0 { Launch-ProfileApps } -Primary
 New-Tile "Steam" 1 { Start-DetectedSteam }
 New-Tile "Workshop Cleanup" 18 { Show-CafeWorkshopCleanupDialog }
@@ -14243,6 +14241,7 @@ New-Tile "FACEIT Matchmaking" 3 { Start-FaceitWebsiteForSelectedProfile }
 New-Tile "Spotify" 4 { Open-Spotify }
 New-Tile "Logitech G HUB" 5 { Open-GHub }
 Complete-CafeTimingOperation -Id $script:DashboardActionTilesTimingId -Outcome 'Success'
+}.GetNewClosure()
 
 $script:DashboardProfileCardsTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Profile card creation' -Group Startup
 $script:ProfileDashboardButtons=[ordered]@{}
@@ -14295,7 +14294,8 @@ New-CafeProfileDashboardButton $script:ProfileQuickRow 1 'rdyrepeek' Repeek
 New-CafeProfileDashboardButton $script:ProfileQuickRow 2 'Capture CS2 settings' Capture
 Complete-CafeTimingOperation -Id $script:DashboardProfileCardsTimingId -Outcome 'Success'
 
-$script:DashboardToolsTilesTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Tools & Apps tiles' -Group Startup
+$script:BuildCafeSupplementalTiles={
+$script:DashboardToolsTilesTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Tools & Apps tiles' -Group Later
 New-Tile "Mouse Pointer Options" 11 { Open-MousePointerOptions }
 New-Tile "NVIDIA Control Panel" 12 { Open-NvidiaControlPanel }
 New-Tile "Detect PC" 15 { Show-PCDiagnostics }
@@ -14357,11 +14357,42 @@ $script:ManualDpiInput.Add_KeyDown({
         $script:ManualDpiChangeButton.PerformClick()
     }
 })
-$toolsFlow.Controls.Add($manualDpiPanel)
+$script:ToolsFlow.Controls.Add($manualDpiPanel)
 Complete-CafeTimingOperation -Id $script:DashboardDpiControlsTimingId -Outcome 'Success'
+}.GetNewClosure()
 # New-Tile "Set DPI 800 (Onboard)" 19
 
 
+
+$tabs.Add_SelectedIndexChanged({
+    if(-not [object]::ReferenceEquals($tabs.SelectedTab,$utilities) -or $script:ToolsPageInitialized){return}
+    $toolsGrid=$null
+    try{
+        if($script:ToolsPagePlaceholder -and -not $script:ToolsPagePlaceholder.IsDisposed){$utilities.Controls.Remove($script:ToolsPagePlaceholder)}
+        $toolsGrid=New-Object System.Windows.Forms.TableLayoutPanel
+        $toolsGrid.Dock='Fill';$toolsGrid.RowCount=2;$toolsGrid.ColumnCount=1
+        $toolsGrid.Padding=New-Object System.Windows.Forms.Padding(16)
+        [void]$toolsGrid.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Absolute',54)))
+        [void]$toolsGrid.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Percent',100)))
+        $toolsGrid.Controls.Add((New-CafeLabel -Text 'TOOLS & APPLICATIONS   |   Separate from profiles' -FontSize 13 -Strong),0,0)
+        $script:ToolsFlow=New-Object System.Windows.Forms.FlowLayoutPanel
+        $script:ToolsFlow.Dock='Fill';$script:ToolsFlow.AutoScroll=$true;$script:ToolsFlow.WrapContents=$true
+        $toolsGrid.Controls.Add($script:ToolsFlow,0,1)
+        $utilities.Controls.Add($toolsGrid)
+        & $script:BuildCafeActionTiles
+        & $script:BuildCafeSupplementalTiles
+        $script:ToolsPageInitialized=$true
+        if($script:ToolsPagePlaceholder -and -not $script:ToolsPagePlaceholder.IsDisposed){$script:ToolsPagePlaceholder.Dispose();$script:ToolsPagePlaceholder=$null}
+    }catch{
+        if($script:DashboardActionTilesTimingId){Complete-CafeTimingOperation -Id $script:DashboardActionTilesTimingId -Outcome 'Failed';$script:DashboardActionTilesTimingId=0}
+        if($script:DashboardToolsTilesTimingId){Complete-CafeTimingOperation -Id $script:DashboardToolsTilesTimingId -Outcome 'Failed';$script:DashboardToolsTilesTimingId=0}
+        if($script:DashboardDpiControlsTimingId){Complete-CafeTimingOperation -Id $script:DashboardDpiControlsTimingId -Outcome 'Failed';$script:DashboardDpiControlsTimingId=0}
+        if($toolsGrid -and -not $toolsGrid.IsDisposed){$utilities.Controls.Remove($toolsGrid);$toolsGrid.Dispose()}
+        $script:ToolsFlow=$null;$script:ToolsPageInitialized=$false
+        if(-not $script:ToolsPagePlaceholder -or $script:ToolsPagePlaceholder.IsDisposed){$script:ToolsPagePlaceholder=New-CafeLabel -Text 'Tools could not load. Switch tabs and retry.' -FontSize 10;$script:ToolsPagePlaceholder.Dock='Fill';$utilities.Controls.Add($script:ToolsPagePlaceholder)}else{$script:ToolsPagePlaceholder.Text='Tools could not load. Switch tabs and retry.'}
+        Write-Log ('Tools and applications could not load: '+$_.Exception.Message) 'ERROR'
+    }
+}.GetNewClosure())
 $script:DashboardLogControlsTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'LIVE LOGS controls' -Group Startup
 $logPane=New-Object System.Windows.Forms.TableLayoutPanel
 $logPane.Dock='Fill'
