@@ -22,7 +22,7 @@ function Undo-ExactCoreLazyTools([string]$Text,[ValidateSet('Core','Home')][stri
         $at=$raw.IndexOf($start,[StringComparison]::Ordinal);$last=$raw.IndexOf($end,[StringComparison]::Ordinal)+$end.Length
         if($at -lt 0 -or $last -le $at){throw 'Missing raw Tools region.'};$raw.Substring($at,$last-$at)
     }
-    $gridOriginal=Raw-Region '$toolsGrid=New-Object System.Windows.Forms.TableLayoutPanel' '$toolsGrid.Controls.Add($toolsFlow,0,1)'
+    $gridOriginal=Raw-Region '$toolsGrid=New-Object System.Windows.Forms.TableLayoutPanel' '$utilities.Controls.Add($toolsGrid)'
     $actionOriginal=Raw-Region '$script:DashboardActionTilesTimingId=Start-CafeTimingOperation -Type ''Local'' -Name ''Dashboard action tiles'' -Group Startup' 'Complete-CafeTimingOperation -Id $script:DashboardActionTilesTimingId -Outcome ''Success'''
     $toolsOriginal=Raw-Region '$script:DashboardToolsTilesTimingId=Start-CafeTimingOperation -Type ''Local'' -Name ''Tools & Apps tiles'' -Group Startup' 'Complete-CafeTimingOperation -Id $script:DashboardDpiControlsTimingId -Outcome ''Success'''
     $gridRows=@(foreach($row in $gridOriginal.Split("`n")){
