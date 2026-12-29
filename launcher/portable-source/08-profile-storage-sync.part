@@ -509,11 +509,12 @@ function Refresh-ProfileFromBackend {
 function Confirm-LocalProfileApply {
     param([Parameter(Mandatory=$true)][string]$ProfileName,[Parameter(Mandatory=$true)][string]$Source,
         [ValidateSet('apply','edit')][string]$Action='apply')
-    if($Action -eq 'apply' -and $Source -cne 'Backend'){
-        Write-Log "$ProfileName action blocked: current primary-backend profile data is required; source was $Source." 'WARN'
+    if($Source -in @('Backend','GitHubMirror')){return $true}
+    if($Action -eq 'apply'){
+        Write-Log "Blocked $ProfileName: fresh backend/mirror required ($Source)." 'WARN'
         return $false
     }
-    if($Source -notin @('LocalPending','LocalFallback','GitHubMirror')){return $true}
+    if($Source -notin @('LocalPending','LocalFallback')){return $false}
     $revision=0
     if($script:BackendSnapshots.ContainsKey($ProfileName)){$revision=[int]$script:BackendSnapshots[$ProfileName].Revision}
     $reason=switch($Source){
