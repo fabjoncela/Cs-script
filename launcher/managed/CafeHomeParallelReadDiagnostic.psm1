@@ -3,7 +3,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 # Separate instrumented copy of the native worker. Production publisher/helper
 # deliberately unchanged. Only fixed stage keys leave this diagnostic.
-function Invoke-CafeHomeDiagnosticReads([string]$Gh,[Collections.IDictionary]$Commands,[switch]$Serial){
+function Assert-CafeHomeDiagnosticCommands([string]$Gh,[Collections.IDictionary]$Commands){
     $allowed=@('Run','Artifact','Jobs','Listed','Comparison','ManifestProof','ZipProof')
     if(-not $Gh -or $Commands.Count -lt 1 -or $Commands.Count -gt 5){throw 'Diagnostic command set rejected.'}
     foreach($key in $Commands.Keys){
@@ -21,6 +21,9 @@ function Invoke-CafeHomeDiagnosticReads([string]$Gh,[Collections.IDictionary]$Co
         if($proof){$expected=if($key -ceq 'ManifestProof'){'cafe-home-runtime.manifest.json'}else{'cafe-home-runtime.zip'}; $proof=([IO.Path]::GetFileName($a[2]) -ceq $expected -and [IO.Path]::GetFileName($a[4]) -ceq 'runtime-proof.jsonl' -and [IO.Path]::GetDirectoryName($a[2]) -ceq [IO.Path]::GetDirectoryName($a[4]))}
         if(-not ($api -or $proof)){throw 'Diagnostic command rejected.'}
     }
+}
+function Invoke-CafeHomeDiagnosticReads([string]$Gh,[Collections.IDictionary]$Commands,[switch]$Serial){
+    Assert-CafeHomeDiagnosticCommands $Gh $Commands
     # Native calls in the current parent runspace, synchronously. Redirect
     # stderr into memory (never print it); WinPS can represent benign native
     # stderr as ErrorRecords when redirected, so classify those separately
@@ -98,4 +101,4 @@ function Invoke-CafeHomeDiagnosticReads([string]$Gh,[Collections.IDictionary]$Co
         foreach($slot in $active){if(-not $slot.Disposed){Finish-Slot $slot}}
     }
 }
-Export-ModuleMember -Function Invoke-CafeHomeDiagnosticReads
+Export-ModuleMember -Function Invoke-CafeHomeDiagnosticReads,Assert-CafeHomeDiagnosticCommands

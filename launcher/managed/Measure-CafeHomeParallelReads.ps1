@@ -7,7 +7,8 @@ $version='2026.12.29.2'
 $source='26e4c4a9ee930d570d8fe572b03402167e3b5686'
 $tag="cafe-github-home-v$version"
 $first=$env:CAFE_DIAGNOSTIC_FIRST
-if($env:GITHUB_ACTIONS -cne 'true' -or $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or $env:GITHUB_REPOSITORY -cne $repo -or $env:GITHUB_REF -cne 'refs/heads/main' -or $env:GITHUB_WORKFLOW_REF -cne "$repo/.github/workflows/cafe-home-promotion-read-diagnostic.yml@refs/heads/main" -or $env:GITHUB_SHA -cnotmatch '\A[a-f0-9]{40}\z' -or $env:GITHUB_SHA -cne $env:CAFE_DIAGNOSTIC_SOURCE -or $env:GITHUB_ACTOR -cne 'fabjoncela' -or $env:GITHUB_ACTOR_ID -cne '99296979' -or $env:GITHUB_TRIGGERING_ACTOR -cne 'fabjoncela' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or $first -cnotin @('Parallel','Instrumented','Serial') -or -not $env:GH_TOKEN){throw 'Hosted read-only diagnostic gate refused.'}
+if($env:GITHUB_ACTIONS -cne 'true' -or $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or $env:GITHUB_REPOSITORY -cne $repo -or $env:GITHUB_REF -cne 'refs/heads/main' -or $env:GITHUB_WORKFLOW_REF -cne "$repo/.github/workflows/cafe-home-promotion-read-diagnostic.yml@refs/heads/main" -or $env:GITHUB_SHA -cnotmatch '\A[a-f0-9]{40}\z' -or $env:GITHUB_SHA -cne $env:CAFE_DIAGNOSTIC_SOURCE -or $env:GITHUB_ACTOR -cne 'fabjoncela' -or $env:GITHUB_ACTOR_ID -cne '99296979' -or $env:GITHUB_TRIGGERING_ACTOR -cne 'fabjoncela' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or $first -cnotin @('Parallel','Instrumented','Serial','NativeParallel','NativeParallelRepeat','NativeSerial') -or -not $env:GH_TOKEN){throw 'Hosted read-only diagnostic gate refused.'}
+$nativeMode=$first -cin @('NativeParallel','NativeParallelRepeat','NativeSerial')
 $approval=[pscustomobject]@{
     tag=$tag;source=$source;runId=[long]52411570023;runAttempt=1;artifactId=[long]18098858266
     artifactSha256='a087f89ed40e2e8a6e430440bfd990d6e45f87166ec052d5d041612a45be1786'
@@ -46,6 +47,25 @@ function Observe-Diagnostic($Commands,[string]$Phase,[bool]$Serial){
     Write-Host ("{0} Total {1}ms" -f $Phase,$start.ElapsedMilliseconds)
     return $results
 }
+function Observe-NativeProof($Commands,[string]$Phase,[bool]$Serial){
+    Assert-CafeHomeDiagnosticCommands $gh $Commands
+    if($Commands.Count -ne 2 -or ($Commands.Keys -join ',') -cne 'ManifestProof,ZipProof'){throw 'Native proof stage inventory refused.'}
+    $argsMatrix=New-Object 'string[][]' 2
+    $argsMatrix[0]=[string[]]$Commands.ManifestProof
+    $argsMatrix[1]=[string[]]$Commands.ZipProof
+    $start=[Diagnostics.Stopwatch]::StartNew()
+    $receipts=[CafeHomeNativeProofObserver]::Observe($gh,$argsMatrix,$Serial,45000,4194304)
+    $start.Stop()
+    if($receipts.Count -ne 2){throw 'Native receipt inventory refused.'}
+    for($i=0;$i -lt 2;$i++){
+        $r=$receipts[$i]
+        if($r.Status -cnotin @('Success','SuccessWithStderr','NativeExitNonzero','OutputEmpty','OutputLimit','DeadlineObserved','LaunchRefused','CaptureRefused','CleanupUnconfirmed') -or $r.StdoutBytes -lt 0 -or $r.StdoutBytes -gt 4202496 -or $r.StderrBytes -lt 0 -or $r.StderrBytes -gt 4202496 -or $r.Milliseconds -lt 0 -or $r.Milliseconds -gt 300000){throw 'Native receipt shape refused.'}
+        $exit=if($null -eq $r.ExitCode){'Unknown'}else{[string][int]$r.ExitCode}
+        if($r.Status -cnotin @('Success','SuccessWithStderr') -or $null -eq $r.ExitCode -or $r.ExitCode -ne 0){$script:observedFailure=$true}
+        Write-Host ('{0} {1} {2} ExitCode={3} StdoutBytes={4} StderrBytes={5} {6}ms' -f $Phase,@('ManifestProof','ZipProof')[$i],$r.Status,$exit,$r.StdoutBytes,$r.StderrBytes,$r.Milliseconds)
+    }
+    Write-Host ('{0} Total {1}ms' -f $Phase,$start.ElapsedMilliseconds)
+}
 $held=[Collections.Generic.List[IO.FileStream]]::new()
 $stage='Metadata'
 try{
@@ -60,8 +80,10 @@ try{
     Assert-CafeHomePromotionRun $approval $run $artifact $jobs $listed
     $comparison=$serial.Comparison.Output | ConvertFrom-Json -ErrorAction Stop
     if($comparison.status -cnotin @('ahead','identical') -or $comparison.merge_base_commit.sha -cne $source){throw 'Ancestry refused.'}
-    $null=Observe-Diagnostic $metadata 'MetadataInstrumented' $false
-    Observe-Original $metadata 'MetadataWarm'
+    if(-not $nativeMode){
+        $null=Observe-Diagnostic $metadata 'MetadataInstrumented' $false
+        Observe-Original $metadata 'MetadataWarm'
+    }
     $stage='Download'
     $dir=Join-Path $env:RUNNER_TEMP ('CafeHomeReadDiagnostic-'+[guid]::NewGuid().ToString('N'))
     $null=[IO.Directory]::CreateDirectory($dir)
@@ -93,12 +115,21 @@ try{
           '--source-ref',"refs/tags/$tag",'--source-digest',$source,'--cert-oidc-issuer','https://token.actions.githubusercontent.com',
           '--predicate-type','https://slsa.dev/provenance/v1','--deny-self-hosted-runners','--hostname','github.com')
     }
-    if($first -ceq 'Parallel'){Observe-Original $proof 'ProofCold'}
-    if($first -ceq 'Instrumented'){$null=Observe-Diagnostic $proof 'ProofInstrumentedCold' $false}
-    $serial=Observe-Diagnostic $proof 'ProofSerial' $true
-    foreach($key in $proof.Keys){if($serial[$key].Status -cnotin @('Success','SuccessWithStderr')){throw 'Serial proof refused.'}}
-    $null=Observe-Diagnostic $proof 'ProofInstrumented' $false
-    Observe-Original $proof 'ProofWarm'
+    if($nativeMode){
+        Add-Type -Path (Join-Path $PSScriptRoot 'CafeHomeNativeProofObserver.cs') -ErrorAction Stop
+        Observe-NativeProof $proof 'ProofNativeCold' ($first -ceq 'NativeSerial')
+        # Genuine serial cryptographic check independent of observer receipts.
+        $serial=Observe-Diagnostic $proof 'ProofSerial' $true
+        foreach($key in $proof.Keys){if($serial[$key].Status -cnotin @('Success','SuccessWithStderr')){throw 'Serial proof refused.'}}
+        Observe-NativeProof $proof 'ProofNativeWarm' $false
+    }else{
+        if($first -ceq 'Parallel'){Observe-Original $proof 'ProofCold'}
+        if($first -ceq 'Instrumented'){$null=Observe-Diagnostic $proof 'ProofInstrumentedCold' $false}
+        $serial=Observe-Diagnostic $proof 'ProofSerial' $true
+        foreach($key in $proof.Keys){if($serial[$key].Status -cnotin @('Success','SuccessWithStderr')){throw 'Serial proof refused.'}}
+        $null=Observe-Diagnostic $proof 'ProofInstrumented' $false
+        Observe-Original $proof 'ProofWarm'
+    }
     Write-Host 'Exact historical read diagnostic completed; no publication authority.'
 }catch{
     Write-Host ("Exact historical diagnostic refused at fixed stage {0}." -f $stage)
