@@ -11,6 +11,11 @@ on:
         description: Exact independently reviewed retained candidate receipt SHA
         required: true
         type: string
+      continuation_failed_publish_run:
+        description: Exact separately approved empty-draft continuation predecessor, otherwise empty
+        required: false
+        default: ''
+        type: string
 permissions:
   contents: read
 concurrency:
@@ -18,7 +23,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   publish:
-    if: github.repository == 'fabjoncela/Cs-script' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.actor_id == '41898282' && github.triggering_actor == 'github-actions[bot]' && github.run_attempt == 1 && inputs.expected_publisher_source == github.sha && inputs.receipt_sha256 == 'e89b4c5b87b37d2ab6eebc0e11ee2a0b96252b3aba9a60118951b7016893a8dd'
+    if: github.repository == 'fabjoncela/Cs-script' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.actor_id == '41898282' && github.triggering_actor == 'github-actions[bot]' && github.run_attempt == 1 && inputs.expected_publisher_source == github.sha && inputs.receipt_sha256 == 'e89b4c5b87b37d2ab6eebc0e11ee2a0b96252b3aba9a60118951b7016893a8dd' && (inputs.continuation_failed_publish_run == '' || inputs.continuation_failed_publish_run == '52413818344')
     environment: cafe-web-runner-production
     runs-on: windows-2025
     timeout-minutes: 25
@@ -39,4 +44,5 @@ jobs:
           CAFE_RUNNER_APPROVED_RECEIPT_SHA256: ${{ vars.CAFE_RUNNER_APPROVED_RECEIPT_SHA256 }}
           CAFE_RUNNER_EXPECTED_SOURCE: ${{ inputs.expected_publisher_source }}
           CAFE_RUNNER_DISPATCH_RECEIPT: ${{ inputs.receipt_sha256 }}
+          CAFE_RUNNER_CONTINUATION_FAILED_PUBLISH_RUN: ${{ inputs.continuation_failed_publish_run }}
         run: ./web-runner/retained-publisher/Invoke-CafeRunner018ProtectedPublish.ps1
