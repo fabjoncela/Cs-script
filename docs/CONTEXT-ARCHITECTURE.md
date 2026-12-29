@@ -493,12 +493,34 @@ The existing main WinForms dashboard
 uses the same geometric white FC/ring on transparent-corner dark artwork for
 its native small and large window icon, before HWND creation. The source-only
 239-byte 32px ICO (small/large native icon handles; Windows scales display size) is embedded exactly in the BAT and decoded in memory;
-no new process, file write, wait, registry or AppUserModelID change. The
-native icon fixture verifies the real small/large HWND icons and taskbar
-eligibility; actual Explorer grouping and visual paired acceptance remain
-separate. Existing shortcuts, targets, receipts and closed managed archive
-contracts are unchanged; raw BAT association and shortcut artwork need a
-separate verified migration, not a registry workaround.
+The dashboard icon is distinct from the Agent notification icon. A managed
+Home desktop is a verified PowerShell runspace hosted by the native controller's
+PowerShell child, so the original Form.Icon assignment alone did not establish
+Explorer taskbar grouping. The source-only follow-up uses window-local Shell
+properties on the existing primary Form handle: `Cafe.FC` (test builds use
+`Cafe.FC.Test`) and PreventPinning, set before the AppUserModelID. No relaunch
+properties are supplied: pinning/persistent shortcut migration needs its own
+verified entry route, not a raw PowerShell shortcut.
+
+The native CafeBar helper is in the existing startup C# compilation
+([canonical bootstrap](../launcher/portable-source/01-bootstrap.part)); it
+checks that the target HWND belongs to the current process and lacks existing
+identity and pinning properties, then applies PreventPinning and the stable
+window ID. On failure it restores its partial pinning property; on handle
+destruction it clears only its own exact identity and pinning property. The
+[canonical form](../launcher/portable-source/10-actions.part) attaches the two
+handle events without forcing an early HWND, and keeps the existing FC icon.
+There is no additional Add-Type compilation, process, file/registry write,
+process-wide AppUserModelID, forced delay or shortcut mutation.
+
+The [native fixture](../tools/Test-CafeDashboardIcon.ps1) independently reads
+both exact Shell properties and WM_GETICON, verifies no relaunch properties,
+ownerless taskbar style, unrelated window/process identity unchanged, fallback
+and native cleanup; disposable first-paint timings are not full Cafe startup
+measurements. Actual Windows Explorer taskbar rendering/pinning and paired-PC
+acceptance remain unproven. Existing shortcuts, targets, receipts and closed
+managed archive contracts remain unchanged; raw BAT association and shortcut
+artwork require a separate verified migration, not a registry workaround.
 
 ### Control Center durable installed-only status (review source)
 

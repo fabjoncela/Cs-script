@@ -1645,6 +1645,8 @@ $form.BackColor=$script:DashboardPalette.Background
 $form.ForeColor=$script:DashboardPalette.Text
 $form.Font=New-Object System.Drawing.Font('Segoe UI',10)
 $form.AutoScaleMode=[System.Windows.Forms.AutoScaleMode]::Font
+$form.Add_HandleCreated({param($o)try{[void][CafeBar]::Set($o.Handle,$script:CafeLauncherTestMode,$false)}catch{}})
+$form.Add_HandleDestroyed({param($o)try{if($o.IsHandleCreated){[void][CafeBar]::Set($o.Handle,$script:CafeLauncherTestMode,$true)}}catch{}})
 
 $script:SelectedProfile='FabMode'
 $script:SelectedProfileTitle=$null
