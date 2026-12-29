@@ -8324,7 +8324,7 @@ function Save-ProfileSettings {
     Write-Log "Profile settings saved locally: $script:ProfileSettingsPath"
 }
 
-# Paint a small local shell while the remaining dashboard source initializes.
+# Paint a small local shell for interactive portable and verified managed dashboard launches.
 $script:CafeStartupShell=$null
 if(-not $script:CafeLauncherTestMode -and -not $env:CAFE_WEB_ACTION -and -not $env:CAFE_HOME_ACTION -and -not $env:CAFE_HOME_PLAY_V2_ACTION -and [Environment]::UserInteractive){
     try{
