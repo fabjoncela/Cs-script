@@ -1062,9 +1062,11 @@ try {
     if(-not $script:StartupProfileInvalid){throw 'Changing profile failed to invalidate old startup result.'}
     Remove-Variable StartupProfileJob -Scope Script
     $script:ProfileSelector.SelectedItem='FabMode'
+    if($script:ManualDpiInput -or $utilities.Controls.Count){throw 'Hidden Tools initialized eagerly.'}
+    if(-not (Initialize-CafeCoreToolsTab)){throw 'Deferred Tools initialization failed.'}
     if($script:SelectedProfileTitle.Text -ne 'FabMode' -or
        $script:ManualDpiInput.Text -ne '' -or
-       $toolsFlow.Controls.Count -lt 9){
+       $script:toolsFlow.Controls.Count -lt 9){
         throw 'Dashboard summary, manual DPI or utility buttons were not created correctly.'
     }
     if($script:ProfileRefreshCalls.Count -ne 0 -or
