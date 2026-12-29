@@ -28,7 +28,8 @@ class CanonicalPortableSourceTest(unittest.TestCase):
         shutil.copytree(source.ROOT / source.SOURCE_DIR, root / source.SOURCE_DIR)
         (root / "cafe.bat").write_bytes(self.original)
         (root / ".gitattributes").write_bytes(b"*.bat -text\nlauncher/portable-source/*.part -text\n"
-                                             b"shared-features/GitHubDeviceFlowWorker.cs -text\n")
+                                             b"shared-features/GitHubDeviceFlowWorker.cs -text\n"
+                                             b"shared-features/NvidiaLowLatencyHelper.ps1 -text\n")
         return root
 
     def init_repo(self, root):
@@ -150,6 +151,19 @@ class CanonicalPortableSourceTest(unittest.TestCase):
             self.assertIn(b"Invalid exact GitHub device-flow literal encoding", refused.stderr)
         device.write_bytes(exact)
         git(root, "add", device_path)
+        subprocess.run(packer + ["--check-index"], check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        helper_path = "shared-features/NvidiaLowLatencyHelper.ps1"
+        helper = root / helper_path
+        exact = helper.read_bytes()
+        self.assertEqual(git(root, "show", ":" + helper_path), exact)
+        helper.write_bytes(exact.replace(b"\r\n", b"\n"))
+        git(root, "add", helper_path)
+        for mode in ("--check", "--check-index"):
+            refused = subprocess.run(packer + [mode], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertIn(b"Invalid exact NVIDIA low-latency helper literal encoding", refused.stderr)
+        helper.write_bytes(exact)
+        git(root, "add", helper_path)
         subprocess.run(packer + ["--check-index"], check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         feature = root / "shared-features/GraphicsHistoryV1.cs"
         previous = feature.read_bytes()
