@@ -33,9 +33,9 @@ try{
     # Exact existing closed inventory fixture verifies the archived public
     # Starter broker and fresh disposable DPAPI evidence, never owner files.
     & (Join-Path $repo 'home-remote/managed/Test-CafeStarterPreservationPreflightReview.ps1') -PublicArchive $archive
-    $home=Join-Path $inputs 'home293';$pins=[ordered]@{'cafe-home-runtime.manifest.json'=@(382,'f5ac5d60de50880be3385a48924ff997e788846d6e961d8bcdf745309850206a');'cafe-home-runtime.zip'=@(327448,'33791d00ccf3fc8bf300faad232ccedb6bf4327d91cef08393881787e2eda032');'runtime-proof.jsonl'=@(11757,'eca811c325b31cc896c29b84101d31100d277949b6814f5fccdb61d57425af17')}
-    foreach($name in $pins.Keys){Hold-Exact (Join-Path $home $name) $pins[$name][0] $pins[$name][1]}
-    $verified=Test-CafeGitHubRuntimeRelease -Family Home -Version '2026.12.29.3' -MinimumVersion '2026.12.29.2' -SourceSha '9449bd0b6ad65732d6f50f78c50e031477f6afef' -ReleaseDirectory $home -VerifierPath $verifier -TrustedRootPath $root -IndependentVerifierSha256 $verifierPin -IndependentRootSha256 $rootPin
+    $homeRuntimeDir=Join-Path $inputs 'home293';$pins=[ordered]@{'cafe-home-runtime.manifest.json'=@(382,'f5ac5d60de50880be3385a48924ff997e788846d6e961d8bcdf745309850206a');'cafe-home-runtime.zip'=@(327448,'33791d00ccf3fc8bf300faad232ccedb6bf4327d91cef08393881787e2eda032');'runtime-proof.jsonl'=@(11757,'eca811c325b31cc896c29b84101d31100d277949b6814f5fccdb61d57425af17')}
+    foreach($name in $pins.Keys){Hold-Exact (Join-Path $homeRuntimeDir $name) $pins[$name][0] $pins[$name][1]}
+    $verified=Test-CafeGitHubRuntimeRelease -Family Home -Version '2026.12.29.3' -MinimumVersion '2026.12.29.2' -SourceSha '9449bd0b6ad65732d6f50f78c50e031477f6afef' -ReleaseDirectory $homeRuntimeDir -VerifierPath $verifier -TrustedRootPath $root -IndependentVerifierSha256 $verifierPin -IndependentRootSha256 $rootPin
     if($verified.Status -cne 'VerifiedReviewOnly' -or $verified.Version -cne '2026.12.29.3' -or $verified.SourceSha -cne '9449bd0b6ad65732d6f50f78c50e031477f6afef'){throw 'Exact immutable Home runtime proof rejected.'}
     # Reuse actual tested resource compile and retain its exact bytes once all
     # fixed closure/forbidden command/missing-proof fixtures have passed.

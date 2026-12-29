@@ -49,12 +49,12 @@ $tag='cafe-github-home-v2026.12.29.3';$source='9449bd0b6ad65732d6f50f78c50e03147
 $release=Read-Api "releases/tags/$tag";$ref=Read-Api "git/ref/tags/$tag"
 $pins=[ordered]@{'cafe-home-runtime.manifest.json'=@(382,'f5ac5d60de50880be3385a48924ff997e788846d6e961d8bcdf745309850206a');'cafe-home-runtime.zip'=@(327448,'33791d00ccf3fc8bf300faad232ccedb6bf4327d91cef08393881787e2eda032');'runtime-proof.jsonl'=@(11757,'eca811c325b31cc896c29b84101d31100d277949b6814f5fccdb61d57425af17')}
 if($release.id -ne 502612996 -or $release.tag_name -cne $tag -or $release.immutable -isnot [bool] -or -not $release.immutable -or $release.draft -isnot [bool] -or $release.draft -or $release.prerelease -isnot [bool] -or -not $release.prerelease -or -not $release.published_at -or @($release.assets).Count -ne 3 -or $ref.ref -cne ('refs/tags/'+$tag) -or $ref.object.type -cne 'commit' -or $ref.object.sha -cne $source){throw 'Exact immutable Home29.3 required.'}
-$curl=Join-Path ([Environment]::SystemDirectory) 'curl.exe';$home=Join-Path $root 'home293';[void][IO.Directory]::CreateDirectory($home)
+$curl=Join-Path ([Environment]::SystemDirectory) 'curl.exe';$homeRuntimeDir=Join-Path $root 'home293';[void][IO.Directory]::CreateDirectory($homeRuntimeDir)
 function Download-Exact([string]$Url,[string]$Path,$Pin){
     & $curl --disable --fail --silent --show-error --location --max-redirs 3 --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 180 --max-filesize $Pin[0] --output $Path $Url
     if($LASTEXITCODE){throw 'Exact public input unavailable.'};Exact-File $Path $Pin[0] $Pin[1]
 }
-foreach($name in $pins.Keys){$asset=@($release.assets|Where-Object name -ceq $name);$pin=$pins[$name];$url="https://github.com/$repo/releases/download/$tag/$name";if($asset.Count -ne 1 -or $asset[0].state -cne 'uploaded' -or $asset[0].size -ne $pin[0] -or $asset[0].digest -cne ('sha256:'+$pin[1]) -or $asset[0].browser_download_url -cne $url){throw 'Immutable Home29.3 asset differs.'};Download-Exact $url (Join-Path $home $name) $pin}
+foreach($name in $pins.Keys){$asset=@($release.assets|Where-Object name -ceq $name);$pin=$pins[$name];$url="https://github.com/$repo/releases/download/$tag/$name";if($asset.Count -ne 1 -or $asset[0].state -cne 'uploaded' -or $asset[0].size -ne $pin[0] -or $asset[0].digest -cne ('sha256:'+$pin[1]) -or $asset[0].browser_download_url -cne $url){throw 'Immutable Home29.3 asset differs.'};Download-Exact $url (Join-Path $homeRuntimeDir $name) $pin}
 $trust=Join-Path $root 'trust';[void][IO.Directory]::CreateDirectory($trust)
 $known=@{'gh.exe'=@(42445624,'0f91a3524706cd8dd4842ba269d972952683e5380dbf73c86330195e7a6e8cab');'trusted-root.jsonl'=@(39441,'5c2561eca7f9788cc64936d823f42674c793ffabd41a345ef78dfad111881940')}
 foreach($name in $known.Keys){Download-Exact "https://github.com/$repo/releases/download/cafe-managed-setup-v2026.12.19.15/$name" (Join-Path $trust $name) $known[$name]}
