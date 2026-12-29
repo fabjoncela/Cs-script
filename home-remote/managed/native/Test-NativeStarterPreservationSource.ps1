@@ -60,6 +60,10 @@ try{
     & $csc /nologo /target:exe /platform:x64 "/out:$bad" @sources @short
     if($LASTEXITCODE){throw 'Missing-proof fixture compilation failed.'}
     & $bad '--verify-fixed-bundle';if($LASTEXITCODE -ne 66){throw 'Missing proof resource admitted.'}
+    # The intentional refusal above leaves its nonzero native exit status.
+    # Recheck the actual complete candidate after negatives, never reset or
+    # mask that status; a successful native check must genuinely return zero.
+    if((& $exe '--verify-fixed-bundle') -cne 'StarterPreservationBundleVerifiedNoAuthority' -or $LASTEXITCODE){throw 'Final exact bundle read failed.'}
     # The exact source fixture compile is the sole retained host build. It
     # remains inert; no second compilation of unreviewed bytes.
     if($RetainHostedBuild){
