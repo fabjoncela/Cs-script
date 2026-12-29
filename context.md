@@ -27,6 +27,8 @@ Start with [architecture and maintenance](docs/CAFE-MAINTENANCE.md) for ownershi
 
 **Dependency-aware reading:** The smaller docs and portable parts are navigation, not isolation. Start with the change's topic, then follow relevant callers, adjacent implementations, schemas, packaging/verification and tests. Read only the related paths, but do not edit one file blindly. Preserve combined generation, shared source and cross-mode parity; run the applicable full-artifact/embedded-source checks and targeted fixtures.
 
+**Keep the dependency map current:** Whenever related source/callers, contracts, packaging, generated output, test entrypoints or linked paths change, update the affected row below and its owning topic in the same commit. Verify affected file links and heading anchors against the actual checkout; do not leave stale references or assume a smaller part has no dependencies.
+
 | If changing... | Start here |
 | --- | --- |
 | Portable launcher, profiles, graphics or credentials | [Feature map](#feature-map), [profile persistence](#local-persistence-and-backend-sync), [FACEIT assistance](#home-pc-faceit-login-assistance), [ordered portable source](docs/PORTABLE-SOURCE-CANONICAL.md). For profile edits also inspect [profile/editor contract](shared-features/ProfileEditorContractV1.json), [graphics apply](graphics/ApplyGraphics.ps1), [shared backend/mode parity](docs/SHARED-FEATURE-PARITY-AUDIT.md), [profile-save fixture](tools/Test-ProfileSave.ps1) and [graphics fixture](tools/Test-Graphics.ps1). |
