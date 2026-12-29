@@ -485,3 +485,26 @@ retained fallback tray receives no fresh rollback verdict. Truthful
 pre-confirmation progress and rollback feedback require a later independently
 verified display-only Controller projection, not inference from an absent
 tray, mutable log, stale status or arbitrary version. No rollout claimed.
+
+### Dashboard FC icon (source review)
+
+The existing main WinForms dashboard
+uses the same geometric white FC/ring on transparent-corner dark artwork for
+its native small and large window icon, before HWND creation. The source-only
+239-byte 32px ICO (small/large native icon handles; Windows scales display size) is embedded exactly in the BAT and decoded in memory;
+no new process, file write, wait, registry or AppUserModelID change. The
+native icon fixture verifies the real small/large HWND icons and taskbar
+eligibility; actual Explorer grouping and visual paired acceptance remain
+separate. Existing shortcuts, targets, receipts and closed managed archive
+contracts are unchanged; raw BAT association and shortcut artwork need a
+separate verified migration, not a registry workaround.
+
+### Control Center durable installed-only status (review source)
+
+The [durable installed-status review](../launcher/control-center/DURABLE-INSTALLED-STATUS-REVIEW.md)
+implements a private dynamic current-selection and immutable retained-proof
+correlation slice, with closed version-only receipt and no live authority.
+Genuine Home 28.4/28.5 disposable proof tests passed; a separately attested
+host, real paired observation and reviewed UI migration remain required.
+
+- Durable installed-only Control Center review: dynamic exact current immutable Home selection/source and retained five-file proof under bounded ordinary activity/Center install fences, independent source-only native adapter and distinct 19-row host closure; historical `.28.3` selected companion / 26.6 controller lineage retained and no per-runtime repin. Native actual public proof disposable checks for `.28.4/.28.5`, strict compiled transport and local diagnostic tests passed. Build-only workflow `cafe-control-center-durable-status-build.yml` requires reviewed source and owner dispatch; separately attested host/holder, genuine paired receipt and reviewed canonical UI admission+rollback are still needed. No actual pairing, component, operational authority or local UI changes. See [durable installed-status review](../launcher/control-center/DURABLE-INSTALLED-STATUS-REVIEW.md) and [closed diagnostics review](../launcher/control-center/DURABLE-STATUS-DIAGNOSTICS-REVIEW.md).
