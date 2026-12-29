@@ -44,3 +44,17 @@ try{
     }
 }finally{$first.Dispose();$second.Dispose()}
 [pscustomobject]@{LiteralBaseline=[bool]$LiteralBaseline;FirstUseMs=[math]::Round($firstMs,2);WarmUseMs=[math]::Round($warmMs,2);DecodedBytes=[Text.Encoding]::UTF8.GetByteCount($decoded);Result='PASS construction only; no device flow or network'}
+
+# Another optional legacy script is byte-exact packed to preserve the seed cap.
+# Parse only; never call the driver function, spawn its helper or change GPU state.
+$driver=@($ast.FindAll({param($node)$node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq 'Set-CafeCs2DriverLowLatencyUltra'},$true))
+if($driver.Count -ne 1){throw 'Missing or duplicate optional NVIDIA helper function'}
+$driverPacked=[regex]::Matches($driver[0].Extent.Text,'\$helper=Expand-CafeFeatureSource ''([A-Za-z0-9+/=]+)''')
+if($driverPacked.Count -ne 1){throw 'Expected single packed optional NVIDIA script'}
+$driverLiteral=[IO.File]::ReadAllText((Join-Path $root 'shared-features/NvidiaLowLatencyHelper.ps1'),[Text.UTF8Encoding]::new($false,$true))
+$driverDecoded=Expand-CafeFeatureSource $driverPacked[0].Groups[1].Value
+if($driverDecoded -cne $driverLiteral -or $driverDecoded -match '(?<!\r)\n|\r(?!\n)' -or $driverDecoded.EndsWith([string][char]13+[char]10)){throw 'Optional NVIDIA exact literal changed'}
+$driverTokens=$driverErrors=$null
+$null=[Management.Automation.Language.Parser]::ParseInput($driverDecoded,[ref]$driverTokens,[ref]$driverErrors)
+if(@($driverErrors).Count){throw 'Optional NVIDIA helper did not parse'}
+'PASS: optional NVIDIA script exact CRLF expansion and native parse only; no driver execution.'
