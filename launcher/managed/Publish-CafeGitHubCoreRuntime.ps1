@@ -220,15 +220,18 @@ try{
     }
     $subjects=if($setup){@($names[0])}else{@($names[0],$names[1])}
     $proofName=if($setup){$names[1]}else{$names[2]}
-    $proofCommands=[ordered]@{}
+    # Hosted diagnostics reproduced a real nonzero native ZIP verification
+    # exit during parallel attestation. Keep metadata parallel, but use the
+    # proven direct serial proof route; no policy or held-file change.
     foreach($name in $subjects){
-        $proofCommands[$name]=@('attestation','verify',$files[$name].Path,'--bundle',$files[$proofName].Path,'--repo',$repo,
+        $proof=@('attestation','verify',$files[$name].Path,'--bundle',$files[$proofName].Path,'--repo',$repo,
             '--signer-workflow',"$repo/.github/workflows/cafe-managed-github-release.yml",'--signer-digest',$approved.source,
             '--source-ref',$sourceRef,'--source-digest',$approved.source,'--cert-oidc-issuer','https://token.actions.githubusercontent.com',
             '--predicate-type','https://slsa.dev/provenance/v1','--deny-self-hosted-runners','--hostname','github.com')
+        Write-Host ('Core read: exact attestation '+$name)
+        & $gh @proof
+        if($LASTEXITCODE -ne 0){throw 'Core attestation rejected.'}
     }
-    $proofResults=Invoke-CafePromotionReadBatch $gh $proofCommands
-    foreach($name in $subjects){$proofResults[$name]}
     Assert-CafePublishPolicy
     Assert-CafeDestinationAbsent
     if($VerifyOnly){

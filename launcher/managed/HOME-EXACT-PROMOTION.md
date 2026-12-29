@@ -87,3 +87,19 @@ exit0 with stderr, nonzero, dual pipe pressure, empty output, exact Windows argv
 quoting, genuine concurrent children, output limit and confirmed timeout child
 cleanup. Hosted evidence must be observed separately before any source-only
 production repair is considered.
+
+Hosted follow-up [52545000394](https://github.com/fabjoncela/Cs-script/actions/runs/52545000394)
+confirmed the actual native process exits nonzero: both fresh native
+parallel-first lanes reproduced ZIP exit 1 (138 stderr bytes, zero stdout);
+one also failed warm (83 stderr bytes). Native serial-first and every
+independent direct serial cryptographic verification passed. Redirected
+native exit 0 had zero output bytes in this observation and was conservatively
+classified OutputEmpty; those receipts are not release proof authority. This
+rules out a mere benign-stderr classification as the whole failure. The root
+cause within the concurrent verifier remains unknown. Do not swallow errors,
+retry failing proofs, or re-enable concurrent attestation solely for timing.
+
+The [protected-promotion reliability correction](../../docs/CONTEXT-RELEASE.md#managed-protected-promotion-acceleration-and-serial-attestation-reliability)
+keeps both Home and Core cryptographic subject verification synchronous, with
+Core's already proven independent metadata reads remaining parallel. Home's
+production serial route is unchanged.

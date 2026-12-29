@@ -280,3 +280,90 @@ try{
     Assert-Rejected {Assert-CafePairLatest} 'missing pair-wide Latest baseline'
 }finally{$env:CAFE_CORE_PAIRED_LATEST=$oldLatest;Remove-Item Function:\Read-CafeApi}
 'PASS: immutable release/asset identity baseline is canonical and rejects drift or missing baseline.'
+
+# Host-local native proof ordering fixture. Execute the actual publisher's
+# proof loop only, against a newly compiled inert gh.exe; no API or uploader.
+$proofLoops=@($publisherAst.FindAll({param($n) $n -is [Management.Automation.Language.ForEachStatementAst] -and $n.Condition.Extent.Text -ceq '$subjects' -and $n.Extent.Text.Contains("'attestation','verify'")},$true))
+$batchCalls=@($publisherAst.FindAll({param($n) $n -is [Management.Automation.Language.CommandAst] -and $n.GetCommandName() -ceq 'Invoke-CafePromotionReadBatch'},$true))
+$sourceText=$publisherAst.Extent.Text
+if($proofLoops.Count -ne 1 -or $batchCalls.Count -ne 1 -or $batchCalls[0].Extent.Text -notmatch 'actions/runs' -or $batchCalls[0].Extent.Text -match 'attestation' -or
+   $proofLoops[0].Extent.Text -notmatch '(?s)& \$gh @proof\s+if\(\$LASTEXITCODE -ne 0\)\{throw ''Core attestation rejected\.''\}' -or
+   $sourceText.IndexOf('Assert-CafeCorePromotionFileHashes $approved $files',[StringComparison]::Ordinal) -lt 0 -or
+   $sourceText.IndexOf('Assert-CafeCorePromotionFileHashes $approved $files',[StringComparison]::Ordinal) -ge $proofLoops[0].Extent.StartOffset -or
+   $sourceText.IndexOf('$null=& $gh api --hostname github.com --method POST',[StringComparison]::Ordinal) -le $proofLoops[0].Extent.EndOffset -or
+   $sourceText.IndexOf('$created=& $gh @create',[StringComparison]::Ordinal) -le $proofLoops[0].Extent.EndOffset){
+    throw 'Core proof ordering/metadata-only parallel or mutation fence changed.'
+}
+$proofScratch=Join-Path ([IO.Path]::GetTempPath()) ('CafeSerialProofFixture-'+[guid]::NewGuid().ToString('N'))
+$null=[IO.Directory]::CreateDirectory($proofScratch)
+$oldFixtureRoot=$env:CAFE_SERIAL_PROOF_FIXTURE;$oldFailProof=$env:CAFE_SERIAL_PROOF_FAIL
+$proofHeld=[Collections.Generic.List[IO.FileStream]]::new()
+try{
+    $gh=Join-Path $proofScratch 'gh.exe'
+    Add-Type -OutputAssembly $gh -OutputType ConsoleApplication -TypeDefinition @"
+using System;
+using System.IO;
+using System.Threading;
+public class SerialCoreFakeGh {
+ public static int Main(string[] a) {
+  if(a.Length!=22 || a[0]!="attestation" || a[1]!="verify" || a[3]!="--bundle" || a[5]!="--repo" || a[6]!="fabjoncela/Cs-script" ||
+     a[7]!="--signer-workflow" || a[8]!="fabjoncela/Cs-script/.github/workflows/cafe-managed-github-release.yml" ||
+     a[9]!="--signer-digest" || a[10]!=new string('1',40) || a[11]!="--source-ref" || a[12]!="refs/tags/cafe-github-core-v2026.12.22.4" ||
+     a[13]!="--source-digest" || a[14]!=a[10] || a[15]!="--cert-oidc-issuer" || a[16]!="https://token.actions.githubusercontent.com" ||
+     a[17]!="--predicate-type" || a[18]!="https://slsa.dev/provenance/v1" || a[19]!="--deny-self-hosted-runners" || a[20]!="--hostname" || a[21]!="github.com") return 98;
+  string dir=Environment.GetEnvironmentVariable("CAFE_SERIAL_PROOF_FIXTURE");
+  if(Path.GetDirectoryName(a[2])!=dir || Path.GetDirectoryName(a[4])!=dir) return 97;
+  string leaf=Path.GetFileName(a[2]), bundle=Path.GetFileName(a[4]);
+  if(leaf=="cafe-core-runtime.manifest.json" || leaf=="cafe-core-runtime.zip"){if(bundle!="runtime-proof.jsonl")return 96;}
+  else if(leaf=="cafe-core-setup.zip"){if(bundle!="core-setup-proof.jsonl")return 96;}else return 96;
+  // Real held read-only native inputs are still inaccessible for writing.
+  foreach(string path in new[]{a[2],a[4]}) {
+   try { using(var s=File.Open(path,FileMode.Open,FileAccess.Write,FileShare.ReadWrite)) return 95; }
+   catch(IOException) {}
+  }
+  string trace=Path.Combine(dir,"trace");
+  using(var gate=new Mutex(false,"CafeCoreSerialProofFixture")) {
+   if(!gate.WaitOne(2000))return 94;
+   try {
+    if(leaf=="cafe-core-runtime.zip" && (!File.Exists(trace) || !File.ReadAllText(trace).Contains("cafe-core-runtime.manifest.json:end"))) return 93;
+    File.AppendAllText(trace,leaf+":start"+Environment.NewLine);
+   } finally {gate.ReleaseMutex();}
+  }
+  Thread.Sleep(120);
+  if(Environment.GetEnvironmentVariable("CAFE_SERIAL_PROOF_FAIL")==leaf){File.AppendAllText(trace,leaf+":rejected"+Environment.NewLine);return 7;}
+  File.AppendAllText(trace,leaf+":end"+Environment.NewLine);
+  return 0;
+ }
+}
+"@
+    $env:CAFE_SERIAL_PROOF_FIXTURE=$proofScratch
+    $repo='fabjoncela/Cs-script';$approved=[pscustomobject]@{source=('1'*40)}
+    $sourceRef='refs/tags/cafe-github-core-v2026.12.22.4'
+    $files=@{}
+    foreach($leaf in @('cafe-core-runtime.manifest.json','cafe-core-runtime.zip','runtime-proof.jsonl','cafe-core-setup.zip','core-setup-proof.jsonl')){
+        $path=Join-Path $proofScratch $leaf;[IO.File]::WriteAllText($path,'fixture')
+        $stream=[IO.FileStream]::new($path,'Open','Read','Read');$proofHeld.Add($stream)
+        $files[$leaf]=@{Path=$path;Stream=$stream}
+    }
+    $tracePath=Join-Path $proofScratch 'trace'
+    $actualLoop=[scriptblock]::Create($proofLoops[0].Extent.Text)
+    foreach($case in @(
+        @{Subjects=@('cafe-core-runtime.manifest.json','cafe-core-runtime.zip');Bundle='runtime-proof.jsonl';Fail='';Expected='cafe-core-runtime.manifest.json:start,cafe-core-runtime.manifest.json:end,cafe-core-runtime.zip:start,cafe-core-runtime.zip:end,mutation'},
+        @{Subjects=@('cafe-core-runtime.manifest.json','cafe-core-runtime.zip');Bundle='runtime-proof.jsonl';Fail='cafe-core-runtime.manifest.json';Expected='cafe-core-runtime.manifest.json:start,cafe-core-runtime.manifest.json:rejected'},
+        @{Subjects=@('cafe-core-runtime.manifest.json','cafe-core-runtime.zip');Bundle='runtime-proof.jsonl';Fail='cafe-core-runtime.zip';Expected='cafe-core-runtime.manifest.json:start,cafe-core-runtime.manifest.json:end,cafe-core-runtime.zip:start,cafe-core-runtime.zip:rejected'},
+        @{Subjects=@('cafe-core-setup.zip');Bundle='core-setup-proof.jsonl';Fail='';Expected='cafe-core-setup.zip:start,cafe-core-setup.zip:end,mutation'},
+        @{Subjects=@('cafe-core-setup.zip');Bundle='core-setup-proof.jsonl';Fail='cafe-core-setup.zip';Expected='cafe-core-setup.zip:start,cafe-core-setup.zip:rejected'}
+    )){
+        [IO.File]::WriteAllText($tracePath,'')
+        $subjects=$case.Subjects;$proofName=$case.Bundle;$env:CAFE_SERIAL_PROOF_FAIL=$case.Fail
+        $failed=$false
+        try{& $actualLoop;[IO.File]::AppendAllText($tracePath,'mutation'+[Environment]::NewLine)}catch{$failed=$_.Exception.Message -ceq 'Core attestation rejected.';if(-not $failed){throw}}
+        if($failed -ne [bool]$case.Fail -or ([IO.File]::ReadAllLines($tracePath) -join ',') -cne $case.Expected){throw 'Serial Core proof native ordering, strict native failure, or mutation fence failed.'}
+    }
+}finally{
+    foreach($stream in $proofHeld){$stream.Dispose()}
+    $env:CAFE_SERIAL_PROOF_FIXTURE=$oldFixtureRoot;$env:CAFE_SERIAL_PROOF_FAIL=$oldFailProof
+    $resolved=(Resolve-Path -LiteralPath $proofScratch).Path
+    if($resolved -ceq $proofScratch -and [IO.Path]::GetDirectoryName($resolved) -ieq ([IO.Path]::GetTempPath().TrimEnd('\')) -and (Split-Path $resolved -Leaf) -cmatch '^CafeSerialProofFixture-[a-f0-9]{32}$' -and -not ((Get-Item -LiteralPath $resolved).Attributes -band [IO.FileAttributes]::ReparsePoint)){Remove-Item -LiteralPath $resolved -Recurse -Force}
+}
+'PASS: actual Core serial native attestation arguments, held read-only subjects/bundle, metadata-only parallel call, manifest-before-ZIP and single Setup proof, either native nonzero stops before any mutation.'

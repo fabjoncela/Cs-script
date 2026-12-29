@@ -433,23 +433,32 @@ checks are unchanged. The existing Core plan, README build inventory and selecte
 new release is introduced. Actual hosted wall-clock improvement requires
 measurement on this reviewed workflow.
 
-### Managed protected-promotion acceleration (review source)
+<a id="managed-protected-promotion-acceleration-review-source"></a>
+### Managed protected-promotion acceleration and serial attestation reliability
 
-The Home and
-Core publishers now issue their fixed retained-run/artifact/jobs/inventory
-GETs (and Home's immutable source-ancestry comparison) concurrently in one
-bounded native WinPS 5.1 batch; they still accept only the complete exact
-metadata before any download. Independent cryptographic subject checks run
-concurrently only after exact files are held and checked. Every started read
-joins before subsequent policy/credential checks, and any failed sibling
-fails the entire batch before publication. Fresh policy, destination,
-immutable Latest, own-draft/asset checks, numeric upload and Runtime-before-
-Setup publication remain synchronous and unchanged. Approval environment,
-protected reviewer, dispatch, release identity and no-retry behavior are
-unchanged. The offline actual Home publisher fixture proves simultaneous
-native reads and proofs, rejects failed siblings and invalid command scope,
-and preserves the exact mutation ordering. Local read-only timing with the
-existing verified Home 28.5 subjects is not a hosted promotion.
+The earlier parallel read route accelerated independent retained-run, artifact,
+jobs and inventory GETs and attempted concurrent cryptographic subject
+checks. Home restored its complete proven serial route after the protected
+Home29.2 run 52415110380 refused before producing any draft. The independent
+[Home native proof diagnostic evidence](../launcher/managed/HOME-EXACT-PROMOTION.md#native-proof-exit-code-follow-up-review-source-only)
+now establishes a real native ZIP verification nonzero exit under parallel
+validation, not merely a PowerShell stderr presentation issue.
+
+The narrow source correction serializes Core's exact direct cryptographic
+proof calls (runtime manifest then ZIP, Setup's one subject). Core keeps its
+already proven independent metadata batch concurrent. Home's existing serial
+route, held files, exact hash/size verification, exact pinned signer/source
+arguments, immediate native nonzero refusal, all-success-before-write,
+fresh policy/destination/Latest guards and immutable draft upload/readback
+ordering are unchanged. No error suppression, retry, relaxed verification,
+production release, installation or pairing change is introduced.
+
+The actual Core proof-loop native fixture tests the same 22 arguments against
+real held read-only synthetic files, verifies strict manifest-before-ZIP order
+and single Setup proof, and demonstrates either subject's nonzero exit stops
+before the mutation fence. Existing Core/Home publisher and paired workflow
+fixtures still apply. Hosted source CI and actual protected publication
+are separate gates.
 
 ### Control Center historical proof acquisition acceleration (review source)
 
