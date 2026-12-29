@@ -163,3 +163,15 @@ complete exact pristine draft/inventory read with its separately authorized
 contents-write token before any upload, requires independent retained proof
 and fresh genuine reviewer at each mutation, and never creates another
 tag/draft. No release flags, secrets or assets were changed by this review.
+
+Before requesting any new protected publication, the separate owner
+[preflight workflow](../.github/workflows/web-runner-draft-visibility-preflight.yml)
+must execute the historical dispatcher guard functions at current source
+with the original same job-token permissions and a closed GET-only
+adapter. It reads the exact three historical owner requests and original
+failed child, including the third job/log pin. It prints only closed
+target inventory and numeric-draft visibility labels. It never invents
+a current dispatcher run, calls dispatch(), accepts a POST, receives a
+release flag or protected secret, or substitutes its result for publisher
+authority. A passing preflight remains read-only and cannot authorize
+a new owner request or protected review.
