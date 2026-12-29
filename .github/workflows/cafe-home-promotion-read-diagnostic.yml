@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/cafe-home-promotion-read-diagnostic.yml'
       - 'launcher/managed/*CafeHomeParallelRead*'
+      - 'launcher/managed/*CafeHomeNativeProof*'
   workflow_dispatch:
     inputs:
       expected_source:
@@ -12,7 +13,7 @@ on:
         required: true
         type: string
       confirm:
-        description: Type diagnose-home-52415110380-read-only
+        description: Type diagnose-home-52415110380-read-only or diagnose-home-native-exit-52541972762-read-only
         required: true
         type: string
 permissions:
@@ -33,7 +34,9 @@ jobs:
           persist-credentials: false
       - name: Closed native diagnostic fixtures
         shell: powershell
-        run: ./launcher/managed/Test-CafeHomeParallelReadDiagnostic.ps1
+        run: |
+          ./launcher/managed/Test-CafeHomeParallelReadDiagnostic.ps1
+          ./launcher/managed/Test-CafeHomeNativeProofObserver.ps1
   diagnose:
     if: github.repository == 'fabjoncela/Cs-script' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.actor == 'fabjoncela' && github.actor_id == '99296979' && github.triggering_actor == 'fabjoncela' && github.run_attempt == 1 && inputs.expected_source == github.sha && inputs.confirm == 'diagnose-home-52415110380-read-only'
     runs-on: windows-2025
@@ -49,8 +52,34 @@ jobs:
           persist-credentials: false
       - name: Closed native diagnostic fixtures
         shell: powershell
-        run: ./launcher/managed/Test-CafeHomeParallelReadDiagnostic.ps1
+        run: |
+          ./launcher/managed/Test-CafeHomeParallelReadDiagnostic.ps1
+          ./launcher/managed/Test-CafeHomeNativeProofObserver.ps1
       - name: Observe exact retained reads only
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CAFE_DIAGNOSTIC_SOURCE: ${{ inputs.expected_source }}
+          CAFE_DIAGNOSTIC_FIRST: ${{ matrix.first }}
+        run: ./launcher/managed/Measure-CafeHomeParallelReads.ps1
+
+  native-exit:
+    if: github.repository == 'fabjoncela/Cs-script' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.actor == 'fabjoncela' && github.actor_id == '99296979' && github.triggering_actor == 'fabjoncela' && github.run_attempt == 1 && inputs.expected_source == github.sha && inputs.confirm == 'diagnose-home-native-exit-52541972762-read-only'
+    runs-on: windows-2025
+    timeout-minutes: 7
+    strategy:
+      fail-fast: false
+      matrix:
+        first: [NativeParallel, NativeParallelRepeat, NativeSerial]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Closed native exit fixtures
+        shell: powershell
+        run: ./launcher/managed/Test-CafeHomeNativeProofObserver.ps1
+      - name: Observe exact retained proof process exit and byte counts only
         shell: powershell
         env:
           GH_TOKEN: ${{ github.token }}

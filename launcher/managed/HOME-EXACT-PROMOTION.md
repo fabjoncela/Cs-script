@@ -53,3 +53,37 @@ code or Core/Home publisher behavior changes. Run the offline
 [Test-CafeHomeParallelReadDiagnostic.ps1](Test-CafeHomeParallelReadDiagnostic.ps1)
 fixture before requesting independent source review. Hosted proof must be
 observed separately; after original artifact expiry the diagnostic refuses.
+
+### Native proof exit-code follow-up (review source only)
+
+Hosted read-only diagnostic run [52541972762](https://github.com/fabjoncela/Cs-script/actions/runs/52541972762)
+localized the original failure: every metadata read and each direct serial exact
+manifest/ZIP proof passed. Cold parallel proof verification failed in the
+native Windows error stream for the ZIP subject; a separate original-first
+lane also reproduced a warm parallel failure. This does not establish whether
+the native process failed, emitted benign stderr, or whether trust/cache state
+was involved. Production Home stays serial and Core is unchanged.
+
+The existing read-only workflow adds a distinct exact owner confirmation
+`diagnose-home-native-exit-52541972762-read-only` and same three fresh Windows
+jobs (two native parallel-first, one native serial-first). It reuses the
+original exact retained candidate, serial metadata/ancestry validator,
+immutable file hashes, held files and exact attestation arguments. No protected
+production environment, publication receipt, release mutation, install or
+pairing is involved. [Native observer](CafeHomeNativeProofObserver.cs) launches
+only the already validated two proof commands without a shell. Both native
+byte streams drain concurrently into bounded buffers; no text is retained or
+printed. Output is closed status, actual exit code (or Unknown), stdout/stderr
+byte counts and elapsed time. A nonzero exit, empty output, capture/limit,
+timeout or unconfirmed cleanup fails the diagnostic; successful exit with
+stderr is recorded separately rather than silently accepted as proof of a
+fix. Every job also independently runs the original direct serial exact
+cryptographic proof checks. Process timeout requests termination of only the
+launched child and bounded stream joins; the hosted job timeout is the outer
+bound. No change to production verification is authorized by this diagnostic.
+
+Run [the native fixture](Test-CafeHomeNativeProofObserver.ps1) on WinPS5.1:
+exit0 with stderr, nonzero, dual pipe pressure, empty output, exact Windows argv
+quoting, genuine concurrent children, output limit and confirmed timeout child
+cleanup. Hosted evidence must be observed separately before any source-only
+production repair is considered.
