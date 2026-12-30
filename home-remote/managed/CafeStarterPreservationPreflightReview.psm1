@@ -183,6 +183,45 @@ function Get-CafeDormantStarterTaskState($Folder){
     try{$null=$Folder.GetTask('\CafeLauncherManagedHomeStarter');return 'Present'}
     catch{if(Test-CafeDormantMissingStarterTaskException $_.Exception){return 'Absent'};return 'Unknown'}
 }
+# This closed list is independent of the historical Starter and Controller
+# pins. Every listed Home revision must have its own immutable verified proof
+# at build time and a matching authenticated current held slot at observation.
+function Get-CafeDormantReviewedHomeRows {
+    [pscustomobject]@{Version='2026.12.29.3';Source='9449bd0b6ad65732d6f50f78c50e031477f6afef'}
+    [pscustomobject]@{Version='2026.12.29.4';Source='44864d4b460ce5b573ac320661ef494c49543733'}
+}
+function Get-CafeDormantReviewedHomeSource($Version){
+    if($Version -isnot [string]){return}
+    $rows=@(Get-CafeDormantReviewedHomeRows | Where-Object Version -CEQ $Version)
+    if($rows.Count -eq 1){return $rows[0].Source}
+}
+function Test-CafeDormantReviewedHomeBuildCoverage($Specs){
+    # Both directions: every admitted runtime has one pinned proof spec,
+    # every supplied spec matches one admitted version and source. The caller
+    # still independently verifies all three exact immutable proof subjects.
+    try{
+        $rows=@(Get-CafeDormantReviewedHomeRows);$specRows=@($Specs)
+        if($rows.Count -lt 1 -or $specRows.Count -ne $rows.Count){return $false}
+        foreach($row in $rows){
+            $matches=@($specRows | Where-Object {$_.Version -is [string] -and $_.Version -ceq $row.Version})
+            if($matches.Count -ne 1 -or $matches[0].Source -isnot [string] -or $matches[0].Source -cne $row.Source){return $false}
+            if((Get-CafeDormantReviewedHomeSource $row.Version) -cne $row.Source){return $false}
+        }
+        return $true
+    }catch{return $false}
+}
+function Test-CafeDormantReviewedHomeBoot($Boot){
+    try{
+        if(-not $Boot -or $Boot.Status -cne 'BootRuntimeVerifiedHeld' -or $Boot.ControllerReview -or $Boot.UpdateTrial -or
+           -not $Boot.UpdateState -or $Boot.UpdateState.Pending -or -not $Boot.Slot -or
+           $Boot.Record.controller -cne $script:Controller){return $false}
+        if($Boot.Slot.Version -isnot [string] -or $Boot.Slot.SourceSha -isnot [string] -or $Boot.UpdateState.Active -isnot [string] -or
+           $Boot.UpdateState.Source -isnot [string] -or $Boot.Record.controller -isnot [string]){return $false}
+        $source=Get-CafeDormantReviewedHomeSource $Boot.Slot.Version
+        return ($source -is [string] -and $Boot.Slot.SourceSha -ceq $source -and
+                $Boot.UpdateState.Active -ceq $Boot.Slot.Version -and $Boot.UpdateState.Source -ceq $source)
+    }catch{return $false}
+}
 function Invoke-CafeDormantPreservationOwnerPreflight($Boot,[switch]$ReadBackend){
     # Future native adapter seam, not an invocation route. An independently
     # admitted Controller/owner helper must supply the actual live held boot,
@@ -190,11 +229,7 @@ function Invoke-CafeDormantPreservationOwnerPreflight($Boot,[switch]$ReadBackend
     # positive local read does NOT establish backend or mutation authority.
     $activity=$null;$desktop=$null;$pair=$null;$controller=$null
     try{
-        if(-not $Boot -or $Boot.Status -cne 'BootRuntimeVerifiedHeld' -or $Boot.ControllerReview -or $Boot.UpdateTrial -or
-           -not $Boot.UpdateState -or $Boot.UpdateState.Pending -or
-           $Boot.UpdateState.Active -cne '2026.12.29.3' -or $Boot.UpdateState.Source -cne '9449bd0b6ad65732d6f50f78c50e031477f6afef' -or
-           $Boot.Record.controller -cne $script:Controller -or $Boot.Slot.Version -cne '2026.12.29.3' -or
-           $Boot.Slot.SourceSha -cne '9449bd0b6ad65732d6f50f78c50e031477f6afef'){return 'NativeBootUnavailableNoAuthority'}
+        if(-not (Test-CafeDormantReviewedHomeBoot $Boot)){return 'NativeBootUnavailableNoAuthority'}
         $signIn=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubHomeSignIn.psm1') -PassThru -DisableNameChecking
         $migration=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubStarterLegacyFence.psm1') -PassThru -DisableNameChecking
         $life=Import-Module (Join-Path $PSScriptRoot 'CafeManagedWindowsLifecycle.psm1') -PassThru -DisableNameChecking

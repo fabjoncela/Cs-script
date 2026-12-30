@@ -1,4 +1,4 @@
-﻿# Dormant Starter in-place preservation: read-only owner preflight review
+# Dormant Starter in-place preservation: read-only owner preflight review
 
 **Disconnected, source-only. No independently attested or admitted native executable, production caller,
 write, Stage, retire, rebind, Starter execution or rollback authority.** The
@@ -13,7 +13,16 @@ Controller 2026.12.26.6 is the independently held historical build image
 runtime 2026.12.29.3 (source `9449bd0b6ad65732d6f50f78c50e031477f6afef`)
 is separately published immutably and confirmed on the paired PC via its
 protected Boot/selection (no pending state); its version does not identify the
-Controller. A read-only owner audit authenticated both existing Starter
+Controller. The independent closed Home baseline policy now retains .29.3
+and admits .29.4 only with its exact source
+`44864d4b460ce5b573ac320661ef494c49543733`, immutable release 503037799
+and exact three public asset proof pins. The held selection, boot slot, old
+native status version and exact launcher digest must agree; a different,
+future, mixed or unreviewed version defers. Both public releases must pass the
+existing independent signature/closure checks before a new observer build.
+The prior observer artifact and historical dormant Starter/Controller pins
+are unchanged. This is source/fixture review only.
+A read-only owner audit authenticated both existing Starter
 pending/accepted DPAPI inner records with the current owner, exact old
 Controller, current pairing, and all public slot hashes. Historical legacy
 retired evidence also passed the existing `HistoricalRetiredReviewed` gate.
@@ -232,3 +241,47 @@ lookup; connect/folder errors, access denied, wrong HRESULT/low bits, unrelated
 or nested exceptions remain Unknown. Present remains refused. Native fixtures
 exercise the actual missing fixed task and pure present/negative cases,
 without registering or altering any task. No new owner run was performed.
+
+## Historical archive expiration
+
+The ordinary acquisition remains unchanged and refuses missing or expired
+artifacts. The original Starter23.3 artifact 17648364868 is no longer listed
+in its original completed run 51301180534. The local retained original archive
+is exactly 112622 bytes, SHA-256
+`ea180caabe0479f257be5810951365e5a534f5fa254997bfa6612ef9db90c737`.
+Both original leaf attestations independently verify with the pinned trusted
+verifier/root; their genuine signed SLSA statement binds the original
+manifest and package digests, original tag/source, repository/workflow,
+and invocation `runs/51301180534/attempts/1`. It does not bind the provider
+artifact ID. The independent original live job inventory still shows
+fixtures 158476384916 and candidate 158476794171 successful, publish
+158476797415 skipped. Recovery must report `ArtifactIdLookupUnavailable`,
+not claim a new successful artifact-ID lookup or publication.
+
+The separate default-off, owner-reviewed build-only acquisition route in
+`native/Prepare-NativeStarterObserverBuild.ps1` requires both an exact explicit
+recovery confirmation and an approved full retained evidence source commit.
+It is not an automatic fallback. Only the fixed Starter23.3 historical archive
+path and original Git blob `b29f047732f7a83a08858ca3734d6d8af9416f0c`
+are admitted. No approved retained source commit has been published; this
+source review does not authorize uploading the unpublished executable or
+archive. If the owner later approves the isolated original archive transport,
+read exact original live run/tag/job metadata, verify that the original artifact
+list is empty and lookup returns HTTP 404 (403, ambiguity or other status
+refuses), then fetch only the fixed byte blob by that exact commit. Verify
+outer hash/length, closed leaf names/lengths/hashes, and both original subject
+signatures with the existing held verifier and trusted root. Only after genuine
+signature verification does the build check the exact signed original run
+invocation, tag, source and both subject digest fields in the held proof. No
+original artifact upload provenance is inferred from this recovery.
+
+The already-existing ordinary acquisition, native attestation workflow and
+owner/hosted-main gates remain independent and unchanged; the Controller26.6
+historical artifact still requires the original fresh provider metadata and
+archive, and admitted current Home releases require their independent immutable
+proofs. The historical review only retains a new read-only observer EXE and its
+hosted proof. No owner/DPAPI record is transferred, no private state, enrollment,
+publication, activation, install or Controller replacement is permitted.
+`native/Test-RetainedStarterHistoricalEvidence.ps1` exercises default-off
+refusal, status classification and optional exact original archived bytes and
+tampered negative fixtures. Local tests are not a new hosted proof or authority.
