@@ -81,15 +81,16 @@ function Invoke-StarterPreservationObserver {
         function Get-CafeCenterExactDigest([IO.FileStream]$h,[int]$max){& $review {param($f,$m) Get-CafeDormantEvidenceHash $f 1 $m} $h $max}
         $status=Read-CafeCenterFixedHomeStatusProcess $held $controller
         $old=ConvertFrom-CafeCenterHomeStatusReceipt $status $controller
-        if(-not $old -or $old.Status -cne 'HomeRuntimeVerified' -or $old.Version -cne '2026.12.29.3'){
+        $oldSource=if($old){& $review {param($v) Get-CafeDormantReviewedHomeSource $v} $old.Version}
+        if(-not $old -or $old.Status -cne 'HomeRuntimeVerified' -or $oldSource -isnot [string]){
             $oldCategory=if($old -and $old.Status -ceq 'HomeRuntimeVerified'){'VersionMismatch'}elseif($old){$old.Status}else{$null}
             return (Get-StarterPreservationAdmissionStage 'OldStatus' $oldCategory)
         }
         # Do not create a handoff lock or recovery state. An active old tray
         # holding the handoff is a refusal, never stopped by this host.
         $boot=Open-CafeCommittedGitHubHomeAtSignIn -PairedUserSid $owner -AuthenticatedControllerSha256 $controller -InspectOnly -ExistingHandoffOnly
-        if($boot -is [string] -or $boot.Status -cne 'BootRuntimeVerifiedHeld' -or $boot.Slot.Version -cne '2026.12.29.3' -or
-           $boot.Slot.SourceSha -cne '9449bd0b6ad65732d6f50f78c50e031477f6afef' -or $boot.Slot.LauncherSha256 -cne $old.LauncherDigest){return (Get-StarterPreservationAdmissionStage 'HeldBoot' $boot)}
+        if($boot -is [string] -or -not (& $review {param($b) Test-CafeDormantReviewedHomeBoot $b} $boot) -or
+           $boot.Slot.Version -cne $old.Version -or $boot.Slot.SourceSha -cne $oldSource -or $boot.Slot.LauncherSha256 -cne $old.LauncherDigest){return (Get-StarterPreservationAdmissionStage 'HeldBoot' $boot)}
         $observe={param($b,[bool]$read) & $review {param($boot,$read) Invoke-CafeDormantPreservationOwnerPreflight $boot -ReadBackend:$read} $b $read}.GetNewClosure()
         $confirm={
             Add-Type -AssemblyName System.Windows.Forms

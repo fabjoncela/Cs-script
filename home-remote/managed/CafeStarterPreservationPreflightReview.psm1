@@ -183,6 +183,28 @@ function Get-CafeDormantStarterTaskState($Folder){
     try{$null=$Folder.GetTask('\CafeLauncherManagedHomeStarter');return 'Present'}
     catch{if(Test-CafeDormantMissingStarterTaskException $_.Exception){return 'Absent'};return 'Unknown'}
 }
+# This closed list is independent of the historical Starter and Controller
+# pins. Every listed Home revision must have its own immutable verified proof
+# at build time and a matching authenticated current held slot at observation.
+function Get-CafeDormantReviewedHomeSource($Version){
+    if($Version -isnot [string]){return}
+    switch -CaseSensitive ($Version){
+        '2026.12.29.3' {return '9449bd0b6ad65732d6f50f78c50e031477f6afef'}
+        '2026.12.29.4' {return '44864d4b460ce5b573ac320661ef494c49543733'}
+    }
+}
+function Test-CafeDormantReviewedHomeBoot($Boot){
+    try{
+        if(-not $Boot -or $Boot.Status -cne 'BootRuntimeVerifiedHeld' -or $Boot.ControllerReview -or $Boot.UpdateTrial -or
+           -not $Boot.UpdateState -or $Boot.UpdateState.Pending -or -not $Boot.Slot -or
+           $Boot.Record.controller -cne $script:Controller){return $false}
+        if($Boot.Slot.Version -isnot [string] -or $Boot.Slot.SourceSha -isnot [string] -or $Boot.UpdateState.Active -isnot [string] -or
+           $Boot.UpdateState.Source -isnot [string] -or $Boot.Record.controller -isnot [string]){return $false}
+        $source=Get-CafeDormantReviewedHomeSource $Boot.Slot.Version
+        return ($source -is [string] -and $Boot.Slot.SourceSha -ceq $source -and
+                $Boot.UpdateState.Active -ceq $Boot.Slot.Version -and $Boot.UpdateState.Source -ceq $source)
+    }catch{return $false}
+}
 function Invoke-CafeDormantPreservationOwnerPreflight($Boot,[switch]$ReadBackend){
     # Future native adapter seam, not an invocation route. An independently
     # admitted Controller/owner helper must supply the actual live held boot,
@@ -190,11 +212,7 @@ function Invoke-CafeDormantPreservationOwnerPreflight($Boot,[switch]$ReadBackend
     # positive local read does NOT establish backend or mutation authority.
     $activity=$null;$desktop=$null;$pair=$null;$controller=$null
     try{
-        if(-not $Boot -or $Boot.Status -cne 'BootRuntimeVerifiedHeld' -or $Boot.ControllerReview -or $Boot.UpdateTrial -or
-           -not $Boot.UpdateState -or $Boot.UpdateState.Pending -or
-           $Boot.UpdateState.Active -cne '2026.12.29.3' -or $Boot.UpdateState.Source -cne '9449bd0b6ad65732d6f50f78c50e031477f6afef' -or
-           $Boot.Record.controller -cne $script:Controller -or $Boot.Slot.Version -cne '2026.12.29.3' -or
-           $Boot.Slot.SourceSha -cne '9449bd0b6ad65732d6f50f78c50e031477f6afef'){return 'NativeBootUnavailableNoAuthority'}
+        if(-not (Test-CafeDormantReviewedHomeBoot $Boot)){return 'NativeBootUnavailableNoAuthority'}
         $signIn=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubHomeSignIn.psm1') -PassThru -DisableNameChecking
         $migration=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubStarterLegacyFence.psm1') -PassThru -DisableNameChecking
         $life=Import-Module (Join-Path $PSScriptRoot 'CafeManagedWindowsLifecycle.psm1') -PassThru -DisableNameChecking

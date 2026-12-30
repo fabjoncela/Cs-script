@@ -9,6 +9,35 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 Add-Type -AssemblyName System.Security
 $module=Import-Module (Join-Path $PSScriptRoot 'CafeStarterPreservationPreflightReview.psm1') -PassThru -DisableNameChecking
 if((& $module {Invoke-CafeDormantPreservationOwnerPreflight $null}) -cne 'NativeBootUnavailableNoAuthority'){throw 'Missing native boot was accepted.'}
+# Identity-only negative/positive fixture; never call the operational preflight
+# with a synthetic boot. The real boot/slot/owner/fence proofs remain separate.
+& $module {
+    $known=[ordered]@{'2026.12.29.3'='9449bd0b6ad65732d6f50f78c50e031477f6afef';'2026.12.29.4'='44864d4b460ce5b573ac320661ef494c49543733'}
+    foreach($v in $known.Keys){
+        $s=$known[$v]
+        $boot=[pscustomobject]@{Status='BootRuntimeVerifiedHeld';ControllerReview=$false;UpdateTrial=$false;UpdateState=[pscustomobject]@{Pending=$null;Active=$v;Source=$s};Record=[pscustomobject]@{controller=$script:Controller};Slot=[pscustomobject]@{Version=$v;SourceSha=$s}}
+        if((Get-CafeDormantReviewedHomeSource $v) -cne $s -or -not (Test-CafeDormantReviewedHomeBoot $boot)){throw 'Reviewed exact Home baseline refused.'}
+        $other=@($known.Keys|Where-Object {$_ -cne $v})[0]
+        $boot.UpdateState.Active=$other
+        if(Test-CafeDormantReviewedHomeBoot $boot){throw 'Cross-slot version admitted.'}
+        $boot.UpdateState.Active=$v;$boot.Slot.SourceSha=$known[$other]
+        if(Test-CafeDormantReviewedHomeBoot $boot){throw 'Cross-slot source admitted.'}
+        $boot.Slot.SourceSha=$s;$boot.UpdateState.Source=$known[$other]
+        if(Test-CafeDormantReviewedHomeBoot $boot){throw 'Stale selection source admitted.'}
+        $boot.UpdateState.Source=$s;$boot.UpdateState.Pending='pending'
+        if(Test-CafeDormantReviewedHomeBoot $boot){throw 'Pending selection admitted.'}
+        $boot.UpdateState.Pending=$null;$boot.Record.controller='a'*64
+        if(Test-CafeDormantReviewedHomeBoot $boot){throw 'Wrong Controller admitted.'}
+        $boot.Record.controller=$script:Controller;$boot.Slot.SourceSha=@($s,$s)
+        if(Test-CafeDormantReviewedHomeBoot $boot){throw 'Malformed source array admitted.'}
+        $boot.Slot.SourceSha=$s;$boot.Slot.Version='2026.12.29.5';$boot.UpdateState.Active='2026.12.29.5'
+        if(Test-CafeDormantReviewedHomeBoot $boot){throw 'Unreviewed future Home version admitted.'}
+    }
+    foreach($unknown in @($null,'','2026.12.29.2','2026.12.29.5','2026.12.30.1','2026.12.29.4x',@('2026.12.29.4'))){
+        if($null -ne (Get-CafeDormantReviewedHomeSource $unknown)){throw 'Unreviewed or malformed Home version admitted.'}
+    }
+}
+
 $first=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubStarterFirstEnrollment.psm1') -PassThru -DisableNameChecking
 # Native scheduler read-only check: exact fixed task in the actual scheduler.
 # Never register, start, stop, remove or inspect task actions/credentials.

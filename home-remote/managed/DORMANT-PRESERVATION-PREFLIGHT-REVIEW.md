@@ -13,7 +13,16 @@ Controller 2026.12.26.6 is the independently held historical build image
 runtime 2026.12.29.3 (source `9449bd0b6ad65732d6f50f78c50e031477f6afef`)
 is separately published immutably and confirmed on the paired PC via its
 protected Boot/selection (no pending state); its version does not identify the
-Controller. A read-only owner audit authenticated both existing Starter
+Controller. The independent closed Home baseline policy now retains .29.3
+and admits .29.4 only with its exact source
+`44864d4b460ce5b573ac320661ef494c49543733`, immutable release 503037799
+and exact three public asset proof pins. The held selection, boot slot, old
+native status version and exact launcher digest must agree; a different,
+future, mixed or unreviewed version defers. Both public releases must pass the
+existing independent signature/closure checks before a new observer build.
+The prior observer artifact and historical dormant Starter/Controller pins
+are unchanged. This is source/fixture review only.
+A read-only owner audit authenticated both existing Starter
 pending/accepted DPAPI inner records with the current owner, exact old
 Controller, current pairing, and all public slot hashes. Historical legacy
 retired evidence also passed the existing `HistoricalRetiredReviewed` gate.
@@ -232,3 +241,18 @@ lookup; connect/folder errors, access denied, wrong HRESULT/low bits, unrelated
 or nested exceptions remain Unknown. Present remains refused. Native fixtures
 exercise the actual missing fixed task and pure present/negative cases,
 without registering or altering any task. No new owner run was performed.
+
+## Historical archive expiration
+
+The original build-only archive retrieval must remain exact. A provider-expired
+historical artifact cannot be downloaded from the original API route. The
+retained independently verified original archive is not permission to substitute
+an archive, reconstruct the protected record, skip metadata or sign new proof.
+A separately reviewed future input transport may deliver those exact retained
+public bytes and the original authenticated run/tag/artifact evidence into a
+protected build-only job. Recheck the original pinned outer SHA-256 and length,
+closed entry inventory, each original subject hash, archived tag/source/signer
+binding and strict independent attestation verification before compiling. No
+private owner state belongs in a hosted artifact. The current hosted acquisition
+still deliberately refuses expired inputs; local fixtures do not supply a new
+hosted native attestation or actual authorization.

@@ -59,7 +59,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Acquire exact archived Controller and Starter proofs and immutable Home29.3
+      - name: Acquire exact archived Controller and Starter proofs and immutable Home29.3 and Home29.4
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}

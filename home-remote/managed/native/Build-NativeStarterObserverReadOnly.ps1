@@ -33,12 +33,20 @@ try{
     # Exact existing closed inventory fixture verifies the archived public
     # Starter broker and fresh disposable DPAPI evidence, never owner files.
     & (Join-Path $repo 'home-remote/managed/Test-CafeStarterPreservationPreflightReview.ps1') -PublicArchive $archive
-    $homeRuntimeDir=Join-Path $inputs 'home293';$pins=[ordered]@{'cafe-home-runtime.manifest.json'=@(382,'f5ac5d60de50880be3385a48924ff997e788846d6e961d8bcdf745309850206a');'cafe-home-runtime.zip'=@(327448,'33791d00ccf3fc8bf300faad232ccedb6bf4327d91cef08393881787e2eda032');'runtime-proof.jsonl'=@(11757,'eca811c325b31cc896c29b84101d31100d277949b6814f5fccdb61d57425af17')}
-    foreach($name in $pins.Keys){Hold-Exact (Join-Path $homeRuntimeDir $name) $pins[$name][0] $pins[$name][1]}
-    $verified=Test-CafeGitHubRuntimeRelease -Family Home -Version '2026.12.29.3' -MinimumVersion '2026.12.29.2' -SourceSha '9449bd0b6ad65732d6f50f78c50e031477f6afef' -ReleaseDirectory $homeRuntimeDir -VerifierPath $verifier -TrustedRootPath $root -IndependentVerifierSha256 $verifierPin -IndependentRootSha256 $rootPin
-    if($verified.Status -cne 'VerifiedReviewOnly' -or $verified.Version -cne '2026.12.29.3' -or $verified.SourceSha -cne '9449bd0b6ad65732d6f50f78c50e031477f6afef'){throw 'Exact immutable Home runtime proof rejected.'}
+    $homeSpecs=@(
+        @{Version='2026.12.29.3';Source='9449bd0b6ad65732d6f50f78c50e031477f6afef';Id=502612996;Directory='home293';Pins=[ordered]@{'cafe-home-runtime.manifest.json'=@(382,'f5ac5d60de50880be3385a48924ff997e788846d6e961d8bcdf745309850206a');'cafe-home-runtime.zip'=@(327448,'33791d00ccf3fc8bf300faad232ccedb6bf4327d91cef08393881787e2eda032');'runtime-proof.jsonl'=@(11757,'eca811c325b31cc896c29b84101d31100d277949b6814f5fccdb61d57425af17')}}
+        @{Version='2026.12.29.4';Source='44864d4b460ce5b573ac320661ef494c49543733';Id=503037799;Directory='home294';Pins=[ordered]@{'cafe-home-runtime.manifest.json'=@(382,'afd8b9f957c0a889715524271599a18bf29447ced7684fbf459ddad3620d4044');'cafe-home-runtime.zip'=@(335532,'a3d0edf45db162acc3bf531687ef009f29e35e35e27f8585514a53ddbd8727ec');'runtime-proof.jsonl'=@(11902,'aad26f48561c6b6f3992e939504729d70d0cc52d05f4f3a783b2b36d8d01f569')}}
+    )
+    $review=Import-Module (Join-Path $repo 'home-remote/managed/CafeStarterPreservationPreflightReview.psm1') -DisableNameChecking -PassThru
+    foreach($spec in $homeSpecs){
+        if((& $review {param($v) Get-CafeDormantReviewedHomeSource $v} $spec.Version) -cne $spec.Source){throw 'Observer policy and build proof pin differ.'}
+        $homeRuntimeDir=Join-Path $inputs $spec.Directory;$pins=$spec.Pins
+        foreach($name in $pins.Keys){Hold-Exact (Join-Path $homeRuntimeDir $name) $pins[$name][0] $pins[$name][1]}
+        $verified=Test-CafeGitHubRuntimeRelease -Family Home -Version $spec.Version -MinimumVersion '2026.12.29.2' -SourceSha $spec.Source -ReleaseDirectory $homeRuntimeDir -VerifierPath $verifier -TrustedRootPath $root -IndependentVerifierSha256 $verifierPin -IndependentRootSha256 $rootPin
+        if($verified.Status -cne 'VerifiedReviewOnly' -or $verified.Version -cne $spec.Version -or $verified.SourceSha -cne $spec.Source){throw 'Exact immutable Home runtime proof rejected.'}
+    }
     # Reuse actual tested resource compile and retain its exact bytes once all
     # fixed closure/forbidden command/missing-proof fixtures have passed.
     & (Join-Path $PSScriptRoot 'Test-NativeStarterPreservationSource.ps1') -ControllerProof $controllerProof -RetainHostedBuild
-    'PASS: exact independently verified historic public subjects, immutable Home29.3 proof, fixed native build-only observer; no owner operation.'
+    'PASS: exact independently verified historic public subjects, immutable Home29.3 and Home29.4 proofs, fixed native build-only observer; no owner operation.'
 }finally{foreach($f in $leases){$f.Dispose()}}

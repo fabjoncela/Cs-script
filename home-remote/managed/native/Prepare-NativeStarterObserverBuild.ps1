@@ -44,20 +44,26 @@ $controller=@{Directory='controller266';Run=51978252869;Artifact=17924325385;Tag
 $starter=@{Directory='starter233';Run=51301180534;Artifact=17648364868;Tag='cafe-github-starter-v2026.12.23.3';Source='a01fc4b92ea37dda5bf5324fbcc933d8219d64e5';Workflow='.github/workflows/cafe-starter-github-release.yml';Name='cafe-github-starter-pilot-inputs';Length=112622;Hash='ea180caabe0479f257be5810951365e5a534f5fa254997bfa6612ef9db90c737';Jobs=@{fixtures='success';candidate='success';publish='skipped'};Entries=@{'cafe-starter-runtime.manifest.json'=@(350,'bacec86924eb817aa59fa3a6b73b395c86587c55fc8d70e86928bf6362107e20');'cafe-starter-runtime.zip'=@(104672,'f7aaf435c9d9e39900b5da7ada2dbeac5ef038adb646781c9afe1b491ba0612b');'runtime-proof.jsonl'=@(11899,'0c9f38cb10f9390a211c25b3275116f501063039cf777e3c29e836011ea07d8e')}}
 Read-ExactArchivedBuild $controller
 Read-ExactArchivedBuild $starter
-# Current immutable Home29.3 is separate from both historical build-only artifacts.
-$tag='cafe-github-home-v2026.12.29.3';$source='9449bd0b6ad65732d6f50f78c50e031477f6afef'
-$release=Read-Api "releases/tags/$tag";$ref=Read-Api "git/ref/tags/$tag"
-$pins=[ordered]@{'cafe-home-runtime.manifest.json'=@(382,'f5ac5d60de50880be3385a48924ff997e788846d6e961d8bcdf745309850206a');'cafe-home-runtime.zip'=@(327448,'33791d00ccf3fc8bf300faad232ccedb6bf4327d91cef08393881787e2eda032');'runtime-proof.jsonl'=@(11757,'eca811c325b31cc896c29b84101d31100d277949b6814f5fccdb61d57425af17')}
-if($release.id -ne 502612996 -or $release.tag_name -cne $tag -or $release.immutable -isnot [bool] -or -not $release.immutable -or $release.draft -isnot [bool] -or $release.draft -or $release.prerelease -isnot [bool] -or -not $release.prerelease -or -not $release.published_at -or @($release.assets).Count -ne 3 -or $ref.ref -cne ('refs/tags/'+$tag) -or $ref.object.type -cne 'commit' -or $ref.object.sha -cne $source){throw 'Exact immutable Home29.3 required.'}
-$curl=Join-Path ([Environment]::SystemDirectory) 'curl.exe';$homeRuntimeDir=Join-Path $root 'home293';[void][IO.Directory]::CreateDirectory($homeRuntimeDir)
+# Previously and currently admitted immutable Home releases.
+$homeSpecs=@(
+    @{Version='2026.12.29.3';Source='9449bd0b6ad65732d6f50f78c50e031477f6afef';Id=502612996;Directory='home293';Pins=[ordered]@{'cafe-home-runtime.manifest.json'=@(382,'f5ac5d60de50880be3385a48924ff997e788846d6e961d8bcdf745309850206a');'cafe-home-runtime.zip'=@(327448,'33791d00ccf3fc8bf300faad232ccedb6bf4327d91cef08393881787e2eda032');'runtime-proof.jsonl'=@(11757,'eca811c325b31cc896c29b84101d31100d277949b6814f5fccdb61d57425af17')}}
+    @{Version='2026.12.29.4';Source='44864d4b460ce5b573ac320661ef494c49543733';Id=503037799;Directory='home294';Pins=[ordered]@{'cafe-home-runtime.manifest.json'=@(382,'afd8b9f957c0a889715524271599a18bf29447ced7684fbf459ddad3620d4044');'cafe-home-runtime.zip'=@(335532,'a3d0edf45db162acc3bf531687ef009f29e35e35e27f8585514a53ddbd8727ec');'runtime-proof.jsonl'=@(11902,'aad26f48561c6b6f3992e939504729d70d0cc52d05f4f3a783b2b36d8d01f569')}}
+)
+$curl=Join-Path ([Environment]::SystemDirectory) 'curl.exe'
 function Download-Exact([string]$Url,[string]$Path,$Pin){
     & $curl --disable --fail --silent --show-error --location --max-redirs 3 --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 180 --max-filesize $Pin[0] --output $Path $Url
     if($LASTEXITCODE){throw 'Exact public input unavailable.'};Exact-File $Path $Pin[0] $Pin[1]
 }
-foreach($name in $pins.Keys){$asset=@($release.assets|Where-Object name -ceq $name);$pin=$pins[$name];$url="https://github.com/$repo/releases/download/$tag/$name";if($asset.Count -ne 1 -or $asset[0].state -cne 'uploaded' -or $asset[0].size -ne $pin[0] -or $asset[0].digest -cne ('sha256:'+$pin[1]) -or $asset[0].browser_download_url -cne $url){throw 'Immutable Home29.3 asset differs.'};Download-Exact $url (Join-Path $homeRuntimeDir $name) $pin}
+foreach($spec in $homeSpecs){
+    $tag='cafe-github-home-v'+$spec.Version;$source=$spec.Source;$pins=$spec.Pins
+    $release=Read-Api "releases/tags/$tag";$ref=Read-Api "git/ref/tags/$tag"
+    if($release.id -ne $spec.Id -or $release.tag_name -cne $tag -or $release.immutable -isnot [bool] -or -not $release.immutable -or $release.draft -isnot [bool] -or $release.draft -or $release.prerelease -isnot [bool] -or -not $release.prerelease -or -not $release.published_at -or @($release.assets).Count -ne 3 -or $ref.ref -cne ('refs/tags/'+$tag) -or $ref.object.type -cne 'commit' -or $ref.object.sha -cne $source){throw 'Exact reviewed immutable Home release required.'}
+    $homeRuntimeDir=Join-Path $root $spec.Directory;[void][IO.Directory]::CreateDirectory($homeRuntimeDir)
+    foreach($name in $pins.Keys){$asset=@($release.assets|Where-Object name -ceq $name);$pin=$pins[$name];$url="https://github.com/$repo/releases/download/$tag/$name";if($asset.Count -ne 1 -or $asset[0].state -cne 'uploaded' -or $asset[0].size -ne $pin[0] -or $asset[0].digest -cne ('sha256:'+$pin[1]) -or $asset[0].browser_download_url -cne $url){throw 'Reviewed immutable Home asset differs.'};Download-Exact $url (Join-Path $homeRuntimeDir $name) $pin}
+}
 $trust=Join-Path $root 'trust';[void][IO.Directory]::CreateDirectory($trust)
 $known=@{'gh.exe'=@(42445624,'0f91a3524706cd8dd4842ba269d972952683e5380dbf73c86330195e7a6e8cab');'trusted-root.jsonl'=@(39441,'5c2561eca7f9788cc64936d823f42674c793ffabd41a345ef78dfad111881940')}
 foreach($name in $known.Keys){Download-Exact "https://github.com/$repo/releases/download/cafe-managed-setup-v2026.12.19.15/$name" (Join-Path $trust $name) $known[$name]}
 $sig=Get-AuthenticodeSignature -LiteralPath (Join-Path $trust 'gh.exe')
 if($sig.Status -ne 'Valid' -or $sig.SignatureType -ne 'Authenticode' -or -not $sig.SignerCertificate){throw 'Independent verifier Windows signature rejected.'}
-'PASS: exact retained historical Controller and Starter archives, separately immutable Home29.3 and public pinned verifier/root; no publication or activation.'
+'PASS: exact retained historical Controller and Starter archives, separately immutable Home29.3 and Home29.4 and public pinned verifier/root; no publication or activation.'
