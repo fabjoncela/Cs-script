@@ -6,6 +6,7 @@ on:
       - 'home-remote/managed/native/Prepare-NativeStarterObserverBuild.ps1'
       - 'home-remote/managed/native/Build-NativeStarterObserverReadOnly.ps1'
       - 'home-remote/managed/native/Test-NativeStarterPreservationSource.ps1'
+      - 'home-remote/managed/native/Test-RetainedStarterHistoricalEvidence.ps1'
       - 'home-remote/managed/native/NativeStarterPreservation*'
       - 'home-remote/managed/CafeStarterPreservationPreflightReview.psm1'
   workflow_dispatch:
@@ -13,6 +14,16 @@ on:
       approved_source_sha:
         description: Exact reviewed main commit for separate read-only native observer
         required: true
+        type: string
+      retained_starter_recovery:
+        description: Type RECOVER-EXACT-UNPUBLISHED-STARTER233-NO-AUTHORITY for separate missing-ID historical evidence review
+        required: false
+        default: ''
+        type: string
+      retained_starter_archive_commit:
+        description: Exact separately reviewed retained archive source commit (only when historical Starter artifact expired)
+        required: false
+        default: ''
         type: string
       confirmation:
         description: Type BUILD-STARTER-PREFLIGHT-NO-PUBLISH
@@ -44,6 +55,9 @@ jobs:
             $refused=$false;try{& (Join-Path $native 'Build-NativeStarterObserverReadOnly.ps1')}catch{$refused=$_.Exception.Message -ceq $expect};if(-not $refused){throw 'Non-dispatch source retained build.'}
             $refused=$false;try{& (Join-Path $native 'Test-NativeStarterPreservationSource.ps1') -ControllerProof 'absent.fixture' -RetainHostedBuild}catch{$refused=$_.Exception.Message -ceq $expect};if(-not $refused){throw 'Non-dispatch fixture retained build.'}
           }
+      - name: Exercise historical evidence status and default-off refusal
+        shell: pwsh
+        run: ./home-remote/managed/native/Test-RetainedStarterHistoricalEvidence.ps1
   candidate:
     # Build-only fixed read-only native host. Never invokes the owner operation.
     if: github.repository == 'fabjoncela/Cs-script' && github.actor == 'fabjoncela' && github.triggering_actor == 'fabjoncela' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.sha == inputs.approved_source_sha && inputs.confirmation == 'BUILD-STARTER-PREFLIGHT-NO-PUBLISH'
@@ -63,6 +77,8 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          RETAINED_STARTER_ARCHIVE_COMMIT: ${{ inputs.retained_starter_archive_commit }}
+          RETAINED_STARTER_RECOVERY: ${{ inputs.retained_starter_recovery }}
           APPROVED_SOURCE: ${{ inputs.approved_source_sha }}
           CAFE_STARTER_OBSERVER_BUILD: ${{ inputs.confirmation }}
         run: ./home-remote/managed/native/Prepare-NativeStarterObserverBuild.ps1
@@ -70,6 +86,7 @@ jobs:
         id: build
         shell: powershell
         env:
+          RETAINED_STARTER_RECOVERY: ${{ inputs.retained_starter_recovery }}
           APPROVED_SOURCE: ${{ inputs.approved_source_sha }}
           CAFE_STARTER_OBSERVER_BUILD: ${{ inputs.confirmation }}
         run: ./home-remote/managed/native/Build-NativeStarterObserverReadOnly.ps1

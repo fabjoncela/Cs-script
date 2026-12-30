@@ -15,6 +15,28 @@ function Hold-Exact([string]$Path,[long]$Length,[string]$Hash){
     $f=& $attest {param($p,$l,$h,$files) Hold-CafeAttestedInput $p ([IO.Path]::GetFileName($p)) $l $h $files} $Path $Length $Hash $leases
     if($f.Length -ne $Length){throw 'Exact input length mismatch.'}
 }
+# Called only AFTER independent genuine subject signature verification, on the
+# same held pinned proof. A signed run/attempt does not prove a provider upload ID.
+function Assert-ReviewedStarterHistoricalInvocation([string]$Proof){
+    $lines=[IO.File]::ReadAllLines($Proof)
+    if($lines.Length -ne 1){throw 'Exact historical signed invocation proof differs.'}
+    $bundle=$lines[0]|ConvertFrom-Json
+    $envelope=$bundle.dsseEnvelope
+    if($envelope.payloadType -cne 'application/vnd.in-toto+json'){throw 'Exact historical signed invocation proof differs.'}
+    $stmt=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($envelope.payload))|ConvertFrom-Json
+    $tag='refs/tags/cafe-github-starter-v2026.12.23.3';$src='a01fc4b92ea37dda5bf5324fbcc933d8219d64e5'
+    $wf=$stmt.predicate.buildDefinition.externalParameters.workflow
+    $deps=@($stmt.predicate.buildDefinition.resolvedDependencies)
+    $subjects=@($stmt.subject)
+    if($stmt._type -cne 'https://in-toto.io/Statement/v1' -or $stmt.predicateType -cne 'https://slsa.dev/provenance/v1' -or
+       $stmt.predicate.buildDefinition.buildType -cne 'https://actions.github.io/buildtypes/workflow/v1' -or
+       $wf.repository -cne 'https://github.com/fabjoncela/Cs-script' -or $wf.path -cne '.github/workflows/cafe-starter-github-release.yml' -or $wf.ref -cne $tag -or
+       $deps.Count -ne 1 -or $deps[0].uri -cne ('git+https://github.com/fabjoncela/Cs-script@'+$tag) -or $deps[0].digest.gitCommit -cne $src -or
+       $stmt.predicate.runDetails.builder.id -cne ('https://github.com/fabjoncela/Cs-script/.github/workflows/cafe-starter-github-release.yml@'+$tag) -or
+       $stmt.predicate.runDetails.metadata.invocationId -cne 'https://github.com/fabjoncela/Cs-script/actions/runs/51301180534/attempts/1' -or $subjects.Count -ne 2){throw 'Exact historical signed invocation proof differs.'}
+    $pins=@{'cafe-starter-runtime.manifest.json'='bacec86924eb817aa59fa3a6b73b395c86587c55fc8d70e86928bf6362107e20';'cafe-starter-runtime.zip'='f7aaf435c9d9e39900b5da7ada2dbeac5ef038adb646781c9afe1b491ba0612b'}
+    foreach($n in $pins.Keys){$m=@($subjects|Where-Object name -ceq $n);if($m.Count -ne 1 -or $m[0].digest.sha256 -cne $pins[$n]){throw 'Exact historical signed subjects differ.'}}
+}
 function Verify-Subject([string]$Asset,[string]$Proof,[string]$Workflow,[string]$Tag,[string]$Source){
     $policy=[pscustomobject]@{repository='fabjoncela/Cs-script';workflow=$Workflow;sourceRef=('refs/tags/'+$Tag);sourceSha=$Source;signerSha=$Source}
     $verified=& $attest {param($v,$p,$a,$r,$b,$folder) Invoke-CafeAttestationVerifier $v (Get-CafeAttestationArguments $p $a $r $b) $folder} $verifier $policy $Asset $root $Proof $inputs
@@ -30,6 +52,11 @@ try{
     $starter=Join-Path $inputs 'starter233';$manifest=Join-Path $starter 'cafe-starter-runtime.manifest.json';$zip=Join-Path $starter 'cafe-starter-runtime.zip';$proof=Join-Path $starter 'runtime-proof.jsonl';$archive=Join-Path $inputs 'starter233.zip'
     Hold-Exact $archive 112622 'ea180caabe0479f257be5810951365e5a534f5fa254997bfa6612ef9db90c737';Hold-Exact $manifest 350 'bacec86924eb817aa59fa3a6b73b395c86587c55fc8d70e86928bf6362107e20';Hold-Exact $zip 104672 'f7aaf435c9d9e39900b5da7ada2dbeac5ef038adb646781c9afe1b491ba0612b';Hold-Exact $proof 11899 '0c9f38cb10f9390a211c25b3275116f501063039cf777e3c29e836011ea07d8e'
     foreach($subject in @($manifest,$zip)){Verify-Subject $subject $proof '.github/workflows/cafe-starter-github-release.yml' 'cafe-github-starter-v2026.12.23.3' 'a01fc4b92ea37dda5bf5324fbcc933d8219d64e5'}
+    if($env:RETAINED_STARTER_RECOVERY){
+        if($env:RETAINED_STARTER_RECOVERY -cne 'RECOVER-EXACT-UNPUBLISHED-STARTER233-NO-AUTHORITY'){throw 'Exact reviewed historical recovery required.'}
+        Assert-ReviewedStarterHistoricalInvocation $proof
+        'ArtifactIdLookupUnavailable: independently verified signed original invocation and both subjects; no upload identity or operation authority.'
+    }
     # Exact existing closed inventory fixture verifies the archived public
     # Starter broker and fresh disposable DPAPI evidence, never owner files.
     & (Join-Path $repo 'home-remote/managed/Test-CafeStarterPreservationPreflightReview.ps1') -PublicArchive $archive
