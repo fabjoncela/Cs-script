@@ -13,6 +13,12 @@ if((& $module {Invoke-CafeDormantPreservationOwnerPreflight $null}) -cne 'Native
 # with a synthetic boot. The real boot/slot/owner/fence proofs remain separate.
 & $module {
     $known=[ordered]@{'2026.12.29.3'='9449bd0b6ad65732d6f50f78c50e031477f6afef';'2026.12.29.4'='44864d4b460ce5b573ac320661ef494c49543733'}
+    $specs=@(foreach($v in $known.Keys){[pscustomobject]@{Version=$v;Source=$known[$v]}})
+    if(-not (Test-CafeDormantReviewedHomeBuildCoverage $specs)){throw 'Exact reviewed build coverage refused.'}
+    if(Test-CafeDormantReviewedHomeBuildCoverage @($specs[0])){throw 'Missing admitted release proof accepted.'}
+    if(Test-CafeDormantReviewedHomeBuildCoverage @($specs[0],$specs[0])){throw 'Duplicate proof spec admitted.'}
+    if(Test-CafeDormantReviewedHomeBuildCoverage @($specs[0],$specs[1],[pscustomobject]@{Version='2026.12.29.5';Source=('a'*40)})){throw 'Unreviewed additional proof admitted.'}
+    if(Test-CafeDormantReviewedHomeBuildCoverage @($specs[0],[pscustomobject]@{Version=$specs[1].Version;Source=$specs[0].Source})){throw 'Wrong proof source admitted.'}
     foreach($v in $known.Keys){
         $s=$known[$v]
         $boot=[pscustomobject]@{Status='BootRuntimeVerifiedHeld';ControllerReview=$false;UpdateTrial=$false;UpdateState=[pscustomobject]@{Pending=$null;Active=$v;Source=$s};Record=[pscustomobject]@{controller=$script:Controller};Slot=[pscustomobject]@{Version=$v;SourceSha=$s}}

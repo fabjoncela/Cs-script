@@ -72,7 +72,7 @@ namespace CafeLauncher.CenterNative {
     internal static class NativeStarterPreservationObserver {
         internal static readonly string[][] Rows = {
             new [] {"home-remote/managed/native/NativeStarterPreservationAdapter.ps1", "14042", "9e5d90364071bd8876d27fa282fc2ab1f13daa3b4da80344fd5f6190276f410c"},
-            new [] {"home-remote/managed/CafeStarterPreservationPreflightReview.psm1", "23716", "befc83880f0be70faaed4aad7f2d79f1c032ac194d51deddc12ea178a1f06488"},
+            new [] {"home-remote/managed/CafeStarterPreservationPreflightReview.psm1", "24783", "90980dfa6db586ca1ba4eb74c0f95e81c18299f606b128349731184a6a8bd877"},
             new [] {"home-remote/managed/CafeManagedGitHubHomeSignIn.psm1", "296986", "de010005b5b675c6d97c5e592db27080f4e1a31203464c1591ae116efd107022"},
             new [] {"home-remote/managed/CafeManagedCore.psm1", "25939", "a63567d7d3806f7d860381a56b9db6512dc4695371ca14ae7cdb70f343346c0e"},
             new [] {"home-remote/managed/CafeManagedBootstrapProvision.psm1", "27209", "c4822639eafbafa448d10aa0e630203a829ace5eae8df78fa023339c1413c349"},

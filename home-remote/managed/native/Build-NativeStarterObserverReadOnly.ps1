@@ -38,8 +38,8 @@ try{
         @{Version='2026.12.29.4';Source='44864d4b460ce5b573ac320661ef494c49543733';Id=503037799;Directory='home294';Pins=[ordered]@{'cafe-home-runtime.manifest.json'=@(382,'afd8b9f957c0a889715524271599a18bf29447ced7684fbf459ddad3620d4044');'cafe-home-runtime.zip'=@(335532,'a3d0edf45db162acc3bf531687ef009f29e35e35e27f8585514a53ddbd8727ec');'runtime-proof.jsonl'=@(11902,'aad26f48561c6b6f3992e939504729d70d0cc52d05f4f3a783b2b36d8d01f569')}}
     )
     $review=Import-Module (Join-Path $repo 'home-remote/managed/CafeStarterPreservationPreflightReview.psm1') -DisableNameChecking -PassThru
+    if(-not (& $review {param($specs) Test-CafeDormantReviewedHomeBuildCoverage $specs} $homeSpecs)){throw 'Observer policy and complete build proof inventory differ.'}
     foreach($spec in $homeSpecs){
-        if((& $review {param($v) Get-CafeDormantReviewedHomeSource $v} $spec.Version) -cne $spec.Source){throw 'Observer policy and build proof pin differ.'}
         $homeRuntimeDir=Join-Path $inputs $spec.Directory;$pins=$spec.Pins
         foreach($name in $pins.Keys){Hold-Exact (Join-Path $homeRuntimeDir $name) $pins[$name][0] $pins[$name][1]}
         $verified=Test-CafeGitHubRuntimeRelease -Family Home -Version $spec.Version -MinimumVersion '2026.12.29.2' -SourceSha $spec.Source -ReleaseDirectory $homeRuntimeDir -VerifierPath $verifier -TrustedRootPath $root -IndependentVerifierSha256 $verifierPin -IndependentRootSha256 $rootPin
