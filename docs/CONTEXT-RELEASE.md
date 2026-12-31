@@ -520,6 +520,23 @@ publication routes unchanged. The exact original artifact must still be
 available; expiry/changed identity fails closed. This is a source review,
 not a claim that the additional hosted Update/Rollback lanes have passed.
 
+The first genuine owner-dispatched run
+([52927127019](https://github.com/fabjoncela/Cs-script/actions/runs/52927127019))
+passed preparation, both prior installations/actual windows and both next
+setup attestations; both two-version trials then failed before any recorded
+candidate stage or selection. The previous fixture unconditionally creates a
+new stage, while the actual 28.4 background-capable desktop can already stage
+the now-public 29.1 release during its initial window. This is a reproduced
+collision in the existing stage helper and a strong explanation for the
+observed failure, not a proven hosted exception (the original catch omitted
+that detail). The narrow hosted correction only reuses an existing exact
+candidate after the retained independent proof, closed materialization, and
+all four held byte digests/lengths match the independently verified public
+inputs. Unknown or mismatched candidates fail closed; nothing is overwritten
+or deleted. Bounded phase milestones distinguish runtime proof, existing
+candidate reopening, and entry trial. The first run remains failed; a
+distinct owner dispatch is required after review. No production code changed.
+
 ### Managed tagged-build gate correction (review source)
 
 The first tagged Home

@@ -10,6 +10,7 @@ on:
       - 'tools/Test-CafePublished291Gate.ps1'
       - 'launcher/managed/hosted-core-routine/Test-CafeHostedCoreSetup.ps1'
       - 'launcher/managed/hosted-core-routine/Invoke-CafeHostedCoreSetupChild.ps1'
+      - 'launcher/managed/hosted-core-routine/Invoke-HostedCoreUpgradeTrial.ps1'
 permissions:
   contents: read
   actions: read
