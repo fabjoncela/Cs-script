@@ -9,7 +9,7 @@ param([Parameter(Mandatory)][ValidatePattern('\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z'
       [ValidatePattern('\A[a-f0-9]{64}\z')][string]$CompanionSha256,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$CompanionProofSha256,
       [ValidatePattern('\A[a-f0-9]{40}\z')][string]$RepairSource,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$RepairSha256,
       [ValidatePattern('\A[a-f0-9]{64}\z')][string]$RepairProofSha256,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$RestoreSha256,
-      [ValidatePattern('\A[a-f0-9]{64}\z')][string]$RestoreProofSha256,[switch]$IndependentStartupReview,[switch]$MatchedStartupReview,[switch]$DiagnosticStagesReview,[switch]$CombinedFunctionalReview,[switch]$Post370ComparisonReview,[switch]$SplashComparisonReview,[switch]$ManagedSplashComparisonReview,[switch]$Manual282Review,[switch]$Manual284Review,[switch]$Entry273Review,[switch]$Repair273Review,
+      [ValidatePattern('\A[a-f0-9]{64}\z')][string]$RestoreProofSha256,[switch]$IndependentStartupReview,[switch]$MatchedStartupReview,[switch]$DiagnosticStagesReview,[switch]$CombinedFunctionalReview,[switch]$Post370ComparisonReview,[switch]$SplashComparisonReview,[switch]$ManagedSplashComparisonReview,[switch]$Manual282Review,[switch]$Manual284Review,[switch]$Published291Review,[switch]$Entry273Review,[switch]$Repair273Review,
       [ValidateSet('LegacyReopenV1','DispatchRetainV1')][string]$PriorRollbackMode,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$PriorEntrySha256)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
@@ -120,6 +120,13 @@ try{
     $desktop=[Environment]::GetFolderPath([Environment+SpecialFolder]::DesktopDirectory)
     if(-not $local -or -not $desktop -or $local -notmatch '(?i)\\CafeCoreTest[a-f0-9]{8}\\AppData\\Local\z'){
         throw 'The standard user does not own a clean throwaway profile.'
+    }
+    if($Published291Review -and ($Manual282Review -or $Manual284Review -or $Entry273Review -or $Repair273Review -or $IndependentStartupReview -or $MatchedStartupReview -or $DiagnosticStagesReview -or $CombinedFunctionalReview -or $Post370ComparisonReview -or $SplashComparisonReview -or $ManagedSplashComparisonReview -or
+       $Scenario -cnotin @('Update','Rollback') -or -not $Published -or
+       $FirstVersion -cne '2026.12.28.4' -or $FirstSource -cne 'b06dada5f4ddfb99d2c0775122f2371801d10ba8' -or
+       $NextVersion -cne '2026.12.29.1' -or $NextSource -cne '1e6552b007500252e623d8bafd2402e7745ea643' -or
+       ($Scenario -ceq 'Rollback' -and (-not $PriorRollbackMode -or -not $PriorEntrySha256)))){
+        throw 'Wrong exact published Core 29.1 standard-user acceptance inputs.'
     }
     if($CombinedFunctionalReview -and (-not $IndependentStartupReview -or $MatchedStartupReview -or $DiagnosticStagesReview -or $Scenario -cnotin @('Update','Rollback') -or -not $Published -or $FirstVersion -cne '2026.12.24.8' -or $FirstSource -cne '8a22583c9fc90ba2295300de1d1a23c18636175c' -or $NextVersion -cne '2026.12.25.3' -or $NextSource -cne 'e2f6603aa53de71f3bdcd5db4e2a8c3ad24ac5ea')){throw 'Wrong exact combined Core functional reviewer'}
     $lazyToolsReview=$FirstVersion -ceq '2026.12.26.3' -and $FirstSource -ceq '8c127422582ccfcbebfbd13122978ac5445adf22'
