@@ -103,5 +103,8 @@ fixture executes a harmless real WinPS5.1 native pipeline with each exact
 generated allowlist, confirms the negative missing-extension failure, and
 rejects inherited synthetic action/auth/test markers. PowerShell itself may
 append `.CPL` at engine startup; the parent supplies only `.EXE`.
+The ordinary managed release package fixture now runs that same dual-route
+test once before runtime attestation; the separate holder build retains its
+existing test. Neither route gains publication or installation authority.
 No holder, proof, approval, existing fallback or operation authority changed.
 This is a local source/fixture correction, not a published or installed fix.
