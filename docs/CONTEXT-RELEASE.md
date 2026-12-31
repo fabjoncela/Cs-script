@@ -492,6 +492,34 @@ or ambiguous evidence cannot establish successful splash acceptance. The
 receipt is review-only, not routine publication, installed state or paired
 acceptance. Historical 28.2/28.3/28.4 comparison lanes remain unchanged.
 
+### Exact published Core 29.1 Update and Rollback review (source only)
+
+The already-published immutable regular Core 29.1 setup and runtime pair
+(501650027 and 501649329) passed its actual disposable Setup/splash review
+([52412889357](https://github.com/fabjoncela/Cs-script/actions/runs/52412889357))
+before promotion. Core 28.4's original Setup/Update/Rollback run
+([52372778476](https://github.com/fabjoncela/Cs-script/actions/runs/52372778476))
+passed all three, but those lanes do not establish an exact 28.4 to 29.1
+Update/Rollback. The older prepublication manual pilot explicitly refuses
+an already-published candidate; do not weaken that rule.
+
+The separately named [published 29.1 acceptance workflow](../.github/workflows/cafe-core-published-291-acceptance.yml)
+has no release or install authority outside its disposable GitHub-hosted
+standard-user matrix. It requires explicit owner dispatch on reviewed main,
+first-attempt only, independently rechecks the original verified Core 29.1
+build/receipt and both exact prior/candidate published immutable release pairs
+by tag, numeric release/asset identities, size and digest, downloads only the
+ten fixed public leaves, and reuses the existing native supervised
+Update/Rollback fixture and held independently verified prior-entry rollback
+projection. The [read-only preparation](../tools/cafe_core_published_291_acceptance.py),
+[metadata refusals](../tools/test_cafe_core_published_291_acceptance.py) and
+[pure native gate test](../tools/Test-CafePublished291Gate.ps1) do not execute
+installation. The review writes no routine promotion receipt or release,
+does not enroll or affect any gaming PC, and leaves the historical pilot and
+publication routes unchanged. The exact original artifact must still be
+available; expiry/changed identity fails closed. This is a source review,
+not a claim that the additional hosted Update/Rollback lanes have passed.
+
 ### Managed tagged-build gate correction (review source)
 
 The first tagged Home
