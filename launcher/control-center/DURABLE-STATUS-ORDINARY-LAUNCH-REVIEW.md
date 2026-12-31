@@ -108,3 +108,159 @@ test once before runtime attestation; the separate holder build retains its
 existing test. Neither route gains publication or installation authority.
 No holder, proof, approval, existing fallback or operation authority changed.
 This is a local source/fixture correction, not a published or installed fix.
+
+## One canonical Control Center (owner-requested integration plan)
+
+Do not add another status-only holder or separate UI. The intended user-facing
+product is one **Cafe Control Center** window from Cafe Settings, the Home
+Agent tray and the Start menu. Keep archived independently verified proofs and
+rollback slots separate from user-facing entries. Status-only availability is
+not operational approval.
+
+The existing common renderer is `New-CafeCenterForm` in
+[`CafeControlCenter.ps1`](CafeControlCenter.ps1), with component cards, Refresh,
+Activity, existing action keys and advanced controls. Reuse this renderer and
+its existing callback contracts. The durable holder already uses the same
+renderer from its independently admitted `.28.3` companion, without a root or
+actions. The status-only candidate generator
+[`New-CafeControlCenterStatusOnlyCandidate.ps1`](New-CafeControlCenterStatusOnlyCandidate.ps1)
+also deliberately empties `Actions` and disables standalone resolution in the
+form itself. That immutable companion cannot become operational by passing new
+arguments. The original `.19` source has exact historical digest consumers;
+do not edit it in place and repin historical artifacts to new bytes.
+
+For a single future independently qualified canonical companion, combine the
+existing closed composition in
+[`New-CafeControlCenterCombinedSourceReview.ps1`](New-CafeControlCenterCombinedSourceReview.ps1)
+with the durable installed-version receipt projection in
+[`CafeCenterDurableStatusDiagnosticsReview.psm1`](CafeCenterDurableStatusDiagnosticsReview.psm1)
+and the existing status worker/provider. Keep semantic installed versions and
+fresh live observations separate, including their timestamps and evidence
+states. Never convert a local heartbeat, version string, stale proof or UI
+label into independent installation proof or control authority. Keep absent
+or inconsistent information explicitly Unknown, Not checked or Last verified
+(stale). The existing independent Home status worker
+[`CafeControlCenterHomeStatusWorkerReview.ps1`](CafeControlCenterHomeStatusWorkerReview.ps1)
+has an empty independent admission table and must stay fail-closed until its
+own supported, independently verified capability is genuinely admitted.
+
+The Agent observation can be useful independently of operational Controller
+capabilities. Reuse existing `Get-CafeCenterStatusAgent` and
+`Test-CafeCenterLiveAgent`: bounded local JSON, canonical non-reparse path,
+schema 1, a nonfuture status up to ten seconds old, matching current nonzero
+Windows session, PowerShell process, PID/start time and nonexited process,
+then a nonfuture poll up to twelve seconds old and exact typed Ready/Paused
+state. This provides a **reported process/check-in observation**, not a
+verified running executable or control lease. For an admitted combined view,
+correlate the reported 12-hex `packageBuild` with the prefix of the full Agent
+digest obtained from the independently held current runtime proof; reuse
+[`CafeControlCenterHomeStatusConsumerReview.ps1`](CafeControlCenterHomeStatusConsumerReview.ps1)
+for the existing build-correlation and freshness semantics. A semantic
+version-only durable receipt does not supply that digest, so don't infer it
+from a loose manifest, filename or apparent version. Use the verified runtime
+proof already held during capture or else label the local observation as
+uncorrelated. On inconsistent, expired, missing or changed evidence report
+Unknown/Not confirmed; do not wait for or invent Controller permission merely
+to display a fresh independently correlated **reported** heartbeat.
+
+Resolve and re-resolve controls separately from row rendering through the
+existing `Get-CafeCenterStandaloneActions` / `Invoke-CafeCenterBoundHomeAction`
+capability paths and existing trusted in-process callbacks, without adding a
+generic command surface. Current owner, exact binding/controller image,
+pairing, applicable startup/activity/CS2 fences and action-specific consent
+remain necessary at invocation. An installed-status receipt whose manifest
+has `controlsEnabled=false` cannot enable anything. Missing, expired or
+changed admission leaves those controls unavailable in the SAME window;
+no fallback to an unchecked older action path. Existing valid Core actions
+and Home actions retain their separate mode and authority boundaries.
+
+### One bounded diagnostic and Activity experience
+
+Extend the existing closed diagnostic categories and Activity projection,
+rather than open a new logging UI per component. Current durable diagnostic
+history is at most 12 in-window outcomes/time/duration records, while the
+existing Activity store is at most 60 rows, 30 days and 48 KB, with exact
+schema, activity lock, canonical path and atomic write. Preserve the existing
+action record schema and readers; an explicitly versioned future diagnostic
+record format may share the existing local viewer and storage safeguards only
+after compatibility/atomic-write review. An early-launch failure must be
+observable even if no window appears; use a bounded current-user-local closed
+diagnostic record, not a general-purpose transcript. No default log upload,
+network notification or external telemetry.
+
+The future diagnostic event contains only a versioned schema, UTC time,
+fixed component/stage enum, fixed outcome/reason enum, bounded duration
+(0-120000 ms or Unknown), and optional independently verified semantic
+release identity or `Not verified`. Required stages and representative
+reason classes:
+
+- Startup/route: selected route, owner scope, missing/wrong admission,
+  unavailable exact bundle, launch refused or process exited before paint.
+- Proof/provider refresh: started, proof verified only on independent receipt,
+  capture timeout/expired, selection/scope changed, artifact mismatch,
+  malformed output, retained proof unavailable, stale/mismatched heartbeat.
+- Capability/control: existing resolved capability allowed/unavailable,
+  missing or changed binding, busy/CS2, permission refused, consent declined;
+  record fixed callback key with Requested, Confirmed, Deferred, Blocked,
+  Failed or Unconfirmed. Never treat request/exit/launch alone as success.
+- Update/rollback: existing discovery, verified candidate, staging, verified
+  selection/health and confirmed retained rollback, or unavailable, deferred,
+  refused, failed, unconfirmed. No synthetic receipt, retry or extra action for
+  logging.
+
+These are closed categories, not exception strings. Reject unexpected fields,
+free text, arbitrary commands, raw stderr/stdout, exception/stack traces,
+paths, IDs (including PID/owner/pair), account/profile/CFG/config contents,
+credentials, tokens, URLs and unreviewed digests. Persist neither proof
+material nor sensitive environment. Use at most the existing 60-row/30-day/
+48-KB local bound, drop oldest and coalesce repeated refresh failure noise;
+the live view retains its small in-memory history. A failed/busy logger must
+never authorize, delay or retry an operation, alter selection, or falsely
+present a verified success. Test closed enums, redaction and strict bounds,
+bad/oversized/duplicate fields, atomic-write failure, concurrent readers,
+and the distinction between requested and genuinely confirmed outcomes.
+
+Acceptance sequence (not implemented or authorized by this plan):
+
+1. Build and independently qualify only the single canonical companion from
+   the existing combined review path, with one card model and one resolver.
+   Exercise actual native WinPS5.1 form behavior against the existing
+   [`Test-CafeControlCenterIntegrated.ps1`](Test-CafeControlCenterIntegrated.ps1),
+   [`Test-CafeControlCenterStatusProvider.ps1`](Test-CafeControlCenterStatusProvider.ps1),
+   [`Test-CafeControlCenterStatusWorker.ps1`](Test-CafeControlCenterStatusWorker.ps1),
+   [`Test-CafeCenterDurableStatusDiagnosticsReview.ps1`](Test-CafeCenterDurableStatusDiagnosticsReview.ps1),
+   and [`Test-CafeControlCenterBinding.ps1`](Test-CafeControlCenterBinding.ps1)
+   seams. Tests must prove fresh/stale/conflicting receipts, unavailable proof,
+   exact admitted controls, expired/changed binding, repeat refresh, and
+   negative consent/busy/CS2 paths fail closed. No tests may treat a fabricated
+   native result or synthetic action callback as real admission.
+2. Independently verify the exact immutable new companion/host proof and
+   genuinely qualify each operational capability before offering it. Reuse
+   existing owner and lifecycle admission, not the status-only holder proof.
+   A capability without a supported current producer/binding remains
+   unavailable; do not generate a substitute Controller or Starter as part of
+   this UI consolidation. This step is blocked until the qualifying native
+   evidence exists.
+3. Review a single supported launch/shortcut migration transaction preserving
+   existing `.19` rollback and `.28.3` evidence. The current durable native
+   read-only producer authenticates the literal existing `Cafe Control
+   Center.lnk` and exact selected companion, so renaming or replacing that
+   proof anchor prematurely invalidates the present status route. Use the
+   existing [`CafeControlCenterInstall.psm1`](CafeControlCenterInstall.psm1)
+   and [`CafeControlCenterLifecycleReview.psm1`](CafeControlCenterLifecycleReview.psm1)
+   verified lifecycle mechanisms only after a compatible independent proof
+   locator and rollback transaction have themselves been reviewed and tested.
+   Keep the current working route until this succeeds; never hide or remove
+   historical shortcut evidence before the supported migration can preserve
+   it and independently confirm the replacement.
+4. Have the common Settings/tray transform and supported Start entry select
+   this same canonical companion; verify all three real launches show the
+   same title, model, status and available controls. Validate a real current
+   owner receipt, installed proof and fresh health separately, then test exact
+   rollback and retained prior state in a disposable environment. Only after
+   accepted deployment may obsolete user-facing shortcuts be retired through
+   the verified migration. Never remove protected evidence or pair/task data.
+
+This plan intentionally does not emit another holder, unattached model helper,
+new operational companion or installed change. The current normal launch fix
+remains in place while the separate canonical qualification is unresolved.
