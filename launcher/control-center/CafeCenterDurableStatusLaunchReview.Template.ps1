@@ -148,10 +148,12 @@ function Open-CafeCenterDurableStatusHolderReview {
         $ps=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe';Assert-CafeCenterDurableLaunchPathReview $ps $false
         $start=[Diagnostics.ProcessStartInfo]::new($ps,$plan.Arguments);$start.WorkingDirectory=$plan.Directory;$start.UseShellExecute=$false;$start.CreateNoWindow=$true
         # Independent holder does not inherit sync/auth/remote/test variables.
+        # WinPS5.1 requires the fixed native .EXE suffix to run the pinned
+        # verifier in a pipeline. Never copy the caller's PATHEXT.
         $system=[Environment]::SystemDirectory;$windows=[IO.Path]::GetDirectoryName($system);$programs=[Environment]::GetFolderPath('ProgramFiles');$temp=Join-Path $local 'Temp'
         Assert-CafeCenterDurableLaunchPathReview $temp $true
         $start.EnvironmentVariables.Clear()
-        foreach($item in ([ordered]@{SystemRoot=$windows;WINDIR=$windows;SystemDrive=([IO.Path]::GetPathRoot($windows).TrimEnd([char]92));ProgramFiles=$programs;ProgramData=[Environment]::GetFolderPath('CommonApplicationData');USERPROFILE=$profile;LOCALAPPDATA=$local;APPDATA=[Environment]::GetFolderPath('ApplicationData');TEMP=$temp;TMP=$temp;PATH=($system+';'+$windows+';'+[IO.Path]::GetDirectoryName($ps));PSModulePath=((Join-Path $system 'WindowsPowerShell\v1.0\Modules')+';'+(Join-Path $programs 'WindowsPowerShell\Modules'))}).GetEnumerator()){$start.EnvironmentVariables[$item.Key]=$item.Value}
+        foreach($item in ([ordered]@{SystemRoot=$windows;WINDIR=$windows;SystemDrive=([IO.Path]::GetPathRoot($windows).TrimEnd([char]92));ProgramFiles=$programs;ProgramData=[Environment]::GetFolderPath('CommonApplicationData');USERPROFILE=$profile;LOCALAPPDATA=$local;APPDATA=[Environment]::GetFolderPath('ApplicationData');TEMP=$temp;TMP=$temp;PATHEXT='.EXE';PATH=($system+';'+$windows+';'+[IO.Path]::GetDirectoryName($ps));PSModulePath=((Join-Path $system 'WindowsPowerShell\v1.0\Modules')+';'+(Join-Path $programs 'WindowsPowerShell\Modules'))}).GetEnumerator()){$start.EnvironmentVariables[$item.Key]=$item.Value}
         $child=[Diagnostics.Process]::Start($start)
         if(-not $child){return $false}
         $child.Dispose();return $true # launch initiated, not a verified receipt or health claim

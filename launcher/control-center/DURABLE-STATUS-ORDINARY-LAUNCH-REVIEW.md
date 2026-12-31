@@ -89,3 +89,19 @@ Home package dual regeneration including Agent bytes. The admitted public
 artifact identity is not user-specific; every install must satisfy its own
 structural shortcut and holder input checks. No release, live launch,
 canonical selection, operation authority or installed state changes here.
+
+### Native verifier child environment correction (source review)
+
+The Home 29.4 ordinary tray route started the hidden holder but Windows
+PowerShell reported `CantActivateDocumentInPipeline` for the exact native
+`gh.exe` verifier before a window opened. The separate admission and held
+launch inputs passed; the clean child environment omitted `PATHEXT`.
+Only a fixed `PATHEXT=.EXE` is now supplied alongside the existing allowlist;
+the caller's extensions and all unrelated environment variables remain stripped.
+Both generated Settings and Agent tray routes share this template. The route
+fixture executes a harmless real WinPS5.1 native pipeline with each exact
+generated allowlist, confirms the negative missing-extension failure, and
+rejects inherited synthetic action/auth/test markers. PowerShell itself may
+append `.CPL` at engine startup; the parent supplies only `.EXE`.
+No holder, proof, approval, existing fallback or operation authority changed.
+This is a local source/fixture correction, not a published or installed fix.
