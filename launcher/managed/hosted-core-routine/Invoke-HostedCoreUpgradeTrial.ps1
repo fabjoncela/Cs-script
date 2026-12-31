@@ -1,7 +1,45 @@
 
+# Pure held-byte comparison for the disposable, already-published trial. The
+# caller must first obtain a genuine independently verified retained slot.
+function Assert-HostedCoreCandidateHeld($Retained,$Approved,[string]$Target){
+    if($Retained.Status -cne 'RetainedProofVerifiedHeld' -or $Retained.Family -cne 'Core' -or
+       $Approved.Family -cne 'Core' -or $Retained.Version -cne $Approved.Version -or
+       $Retained.SourceSha -cne $Approved.SourceSha -or $Retained.AgentPath -or
+       $Retained.LauncherPath -ine (Join-Path $Target 'cafe.bat')){
+        throw 'Exact published retained candidate identity differs.'
+    }
+    $bytes=@{
+        'cafe-core-runtime.manifest.json'=$Approved.ManifestBytes
+        'cafe-core-runtime.zip'=$Approved.PackageBytes
+        'runtime-proof.jsonl'=$Approved.ProofBytes
+        'cafe.bat'=$Approved.Payload['cafe.bat']
+    }
+    if($Approved.Payload.Count -ne 1 -or $Retained.Handles.Count -ne $bytes.Count){
+        throw 'Exact published retained candidate handle inventory differs.'
+    }
+    $seen=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $sha=[Security.Cryptography.SHA256]::Create()
+    try{
+        foreach($h in $Retained.Handles){
+            if($h -isnot [IO.FileStream] -or -not $h.CanRead -or $h.CanWrite){throw 'Exact published retained candidate lease differs.'}
+            $name=[IO.Path]::GetFileName($h.Name)
+            if($name -cnotin @($bytes.Keys) -or -not $seen.Add($name) -or
+               $h.Name -ine (Join-Path $Target $name) -or $bytes[$name] -isnot [byte[]] -or
+               $h.Length -ne $bytes[$name].Length){throw 'Exact published retained candidate file differs.'}
+            $position=$h.Position
+            try{
+                $h.Position=0
+                $actual=[BitConverter]::ToString($sha.ComputeHash($h))
+                $expected=[BitConverter]::ToString($sha.ComputeHash([byte[]]$bytes[$name]))
+                if($actual -cne $expected){throw 'Exact published retained candidate bytes differ.'}
+            }finally{$h.Position=$position}
+        }
+    }finally{$sha.Dispose()}
+}
+
 function Invoke-HostedCoreUpgradeTrial([string]$Scenario,[string]$BeforeVersion,[string]$BeforeSource,[string]$NextVersion,[string]$NextSource,
                                       [string]$RepoPath,[string]$TestInputs,[string]$Owner,[hashtable]$TrustInputs,
-                                      [string]$PriorRollbackMode,[string]$PriorEntrySha256) {
+                                      [string]$PriorRollbackMode,[string]$PriorEntrySha256,[switch]$Published291Review) {
     if($Scenario -cnotin @('Update','Rollback') -or $NextSource -cnotmatch '\A[a-f0-9]{40}\z'){
         throw 'Expected an approved hosted two-release trial.'
     }
@@ -15,16 +53,42 @@ function Invoke-HostedCoreUpgradeTrial([string]$Scenario,[string]$BeforeVersion,
     $update=@{Family='Core';Version=$nextVersion;MinimumVersion=$BeforeVersion;SourceSha=$NextSource;ReleaseDirectory=$nextRuntime}
     foreach($key in $ta.Keys){if($key -cne 'Version'){$update[$key]=$ta[$key]}}
     $rt=Import-Module -Name (Join-Path $RepoPath 'launcher\managed\CafeManagedGitHubRuntimeAttestation.psm1') -DisableNameChecking -PassThru
+    $check=(Get-Item Function:\Assert-HostedCoreCandidateHeld).ScriptBlock
     $slot=& $rt {
-        param($p)
+        param($p,$published291,$check)
         $approved=Open-CafeGitHubRuntimeInputs @p
+        if($published291){Write-Host 'PHASE: exact next Core runtime attestation and archive verified'}
         $destination=Get-CafePublishedRuntimeIntakeRoot 'Core'
+        if($published291){
+            # The initial real .28.4 Desktop window can already stage public
+            # .29.1 in its background worker. Its process and worker have exited.
+            # A present candidate is never deleted, overwritten or trusted by
+            # path alone; reuse only the exact independently held proof/image.
+            if($p.Version -cne '2026.12.29.1' -or $p.MinimumVersion -cne '2026.12.28.4' -or
+               $p.SourceSha -cne '1e6552b007500252e623d8bafd2402e7745ea643'){
+                throw 'Wrong exact published candidate.'
+            }
+            $target=Join-Path $destination ('cafe-core-runtime-'+$p.Version)
+            & $script:CoreModule {param($x) Assert-CafeManagedPath $x -Directory -MayBeMissing} $target
+            if([IO.Directory]::Exists($target)){
+                Write-Host 'PHASE: published candidate already staged; verify retained bytes'
+                $openArgs=@{}
+                foreach($key in $p.Keys){if($key -cnotin @('ReleaseDirectory','SourceSha')){$openArgs[$key]=$p[$key]}}
+                $held=Open-CafePublishedGitHubRuntimeSlot @openArgs -ApprovedSourceSha $p.SourceSha
+                try{& $check $held $approved $target}
+                finally{if($held -and $held.PSObject.Methods['Dispose']){$held.Dispose()}}
+                Write-Host 'PHASE: exact pre-staged published candidate independently verified'
+                return [pscustomobject]@{Status='ProofVerifiedSlotNotActivated';Family='Core';Version=$p.Version;SourceSha=$p.SourceSha;Directory=$target}
+            }
+            Write-Host 'PHASE: published candidate not staged; create verified stage'
+        }
         Write-CafeVerifiedRuntimeStage $destination $approved $p $true
-    } $update
+    } $update ([bool]$Published291Review) $check
     if($slot.Status -cne 'ProofVerifiedSlotNotActivated' -or $slot.Version -cne $nextVersion -or
        $slot.SourceSha -cne $NextSource -or [IO.File]::Exists((Join-Path $slot.Directory 'HomeRemote.ps1'))){
         throw 'Staged next Core slot was not authenticated or included Home.'
     }
+    if($Published291Review){Write-Host 'PHASE: exact next Core slot prepared; begin installed prior trial'}
     $managed=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)) 'CafeLauncher\Managed'
     $entryPath=Join-Path $managed 'github-core\launcher\managed\CafeManagedGitHubCoreFirstInstall.psm1'
     $priorLease=$null

@@ -343,7 +343,7 @@ try{
             . (Join-Path $PSScriptRoot 'Invoke-HostedCoreMatchedStartupTrial.ps1')
             foreach($i in 1,2,3){Measure-HostedCoreMatchedWindow $link $expectedBat $ExpectedSid $version $i}
         }
-        Invoke-HostedCoreUpgradeTrial $Scenario $version $source $NextVersion $NextSource $repo $PSScriptRoot $ExpectedSid $tp -PriorRollbackMode $PriorRollbackMode -PriorEntrySha256 $PriorEntrySha256
+        Invoke-HostedCoreUpgradeTrial $Scenario $version $source $NextVersion $NextSource $repo $PSScriptRoot $ExpectedSid $tp -PriorRollbackMode $PriorRollbackMode -PriorEntrySha256 $PriorEntrySha256 -Published291Review:$Published291Review
         if($MatchedStartupReview){
             $nextBat=Join-Path $parent ('GitHubRuntimeIntake\Core\cafe-core-runtime-'+$NextVersion+'\cafe.bat')
             foreach($i in 1,2,3){Measure-HostedCoreMatchedWindow $link $nextBat $ExpectedSid $NextVersion $i}
