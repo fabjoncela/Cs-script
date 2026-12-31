@@ -73,8 +73,16 @@ class GateTests(unittest.TestCase):
         # Exact flattened command and guard inventories from the prior single
         # job at reviewed main57fb36f. Changing any fixture intentionally needs
         # this independent inventory review rather than silent removal.
-        self.assertEqual(len(normal),54)
-        self.assertEqual(digest(normal),"7dedba63338a0e732dded2aa475b484c3721570992f1a7b73148c1d9e704efa9")
+        # The reviewed native Center child regression is the sole addition;
+        # require it exactly once at the beginning of the package shard and
+        # preserve every previous command in its original order.
+        added = "& ./launcher/control-center/Test-CafeCenterDurableStatusLaunchRouteReview.ps1"
+        self.assertEqual(len(normal),55)
+        self.assertEqual(normal.count(added),1)
+        self.assertEqual(body(job(text, "fixture-package"))[0],added)
+        self.assertEqual(normal[26],added)
+        self.assertEqual(digest(normal[:26]+normal[27:]),"7dedba63338a0e732dded2aa475b484c3721570992f1a7b73148c1d9e704efa9")
+        self.assertEqual(digest(normal),"e7d1adac49b54edfef040f0281bb09634ee96d81ed36ffb66775ca6ab635fdbb")
         self.assertEqual(len(body(extra)),13)
         self.assertEqual(digest(body(extra)),"dfb6744b9317df524413129c73f9b303c50294cc656838f7fb43f84182359d39")
 
