@@ -65,6 +65,29 @@ Startup disable and component uninstall/repair/update still require independentl
 
 ## Automatic Home Agent startup preference
 
+**Owner direction (design clarification):** do not pursue a new standalone
+Starter or the old Starter migration plan. The normal Home Agent sign-in
+preference already provides the desired behavior. The preferred future
+presentation is one local **Start Home Agent with Windows** checkbox: checked
+maps to the existing fixed StartupEnable action; unchecked maps to
+StartupDisable. A separate manual Start remains available when unchecked.
+Changing the preference never stops or immediately starts a running Agent.
+Use only a fresh verified preference readback and independently admitted
+existing callbacks; absent, stale, mismatched or unavailable binding/status
+means disabled/unavailable, not unchecked. Keep the existing owner
+confirmation, busy/idle, pairing and recovery guards. On cancellation,
+refusal or uncertain result refresh the verified preference, do not claim the
+requested state. The current reviewed source has two buttons, not the new
+checkbox, and status-only companion routes cannot expose these actions.
+A future UI change needs the existing exact companion/host qualification;
+this documentation does not implement or deploy one. No additional task,
+helper, service, permission or remote Start authority is needed.
+
+An absent or unverified Home installation cannot use the checkbox or manual
+Start. It needs the separately reviewed supported Home installation first.
+This simplification neither removes nor adopts old Starter state and must
+not bypass the existing refusal when historical or unknown state is present.
+
 Schema-4 bound local controls add explicit Enable / Disable Agent startup actions. They do not alter, unregister, disable, or rewrite the exact Windows task or journal. A current-owner DPAPI preference is bound to the exact pair; the verified controller checks it on initial normal scheduler boot and exits cleanly when disabled. A running Agent is left alone. Manual Start under the same protected verified route may issue one short-lived (45-second) owner/pair/controller-bound grant; the controller consumes it atomically before any tray dispatch. Duplicate grant requests, wrong controller/pair, expired grants, consumed replay and corrupt receipts do not authorize boot. Missing preference preserves existing enabled default; an explicitly reapproved new pair can set a fresh preference. Updates inside an already explicitly started controller remain normal. Controller replacement is refused while automatic startup is disabled, before creating a new maintenance transaction.
 
 Home Starter is separate: Disable refuses if the modern or legacy Starter directory/enrollment remains. Use the existing authenticated Starter retirement workflow first, or keep Agent startup enabled. New verified Starter setup and launch also check this preference; no phone-start approval is silently created or removed. Automatic startup preference is shown separately from observed task registration, so an unchanged enabled registration is not misleading. No new service or background task is created. Source fixtures exercise native protected record/lock, default/disable/enable, one-use manual grant/expiry/duplicate/stale pair/controller/corruption, boot dispatch refusal and exact fixed UI adapter. No live preference was written.
