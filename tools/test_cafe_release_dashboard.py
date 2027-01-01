@@ -12,6 +12,7 @@ from test_cafe_managed_fixture_gate import sharded_jobs
 
 HOME = next(c for c in d.COMPONENTS if c.key == "home")
 CONTROLLER = next(c for c in d.COMPONENTS if c.key == "controller")
+CENTER = next(c for c in d.COMPONENTS if c.key == "center")
 CORE = next(c for c in d.COMPONENTS if c.key == "core")
 
 
@@ -60,8 +61,39 @@ class DashboardTests(unittest.TestCase):
         new = exact(api, HOME, "2026.12.29.1", 101)
         current = d.candidate(api, CONTROLLER, [new, old])
         self.assertEqual(current["state"], "CandidateStepsNotVerified")
-        previous = d.previous_controller_build(api, CONTROLLER, [new, old], current)
+        previous = d.previous_independent_build(api, CONTROLLER, [new, old], current)
         self.assertEqual((previous["version"], previous["state"]), ("2026.12.27.4", "VerifiedBuildMetadata"))
+
+    def test_independent_center_history_keeps_candidate_and_old_proof_separate(self):
+        api = FakeAPI()
+        old = run(CENTER.build, "2026.12.28.3", 90, updated_at="2026-12-29T00:00:00Z")
+        set_run_evidence(api, CENTER.build, old)
+        api.data[f"compare/{SHA}...main"]["merge_base_commit"] = {"sha": SHA}
+        key = "actions/runs/90/attempts/1/jobs?per_page=100&page=1"
+        for job in api.data[key]["jobs"]:
+            job["run_attempt"] = 1
+        new = run(CENTER.build, "2026.12.29.1", 101, updated_at="2026-12-29T00:00:00Z",
+                  status="in_progress", conclusion=None)
+        home = exact(api, HOME, "2026.12.29.5", 102)
+        current = d.candidate(api, CENTER, [new, old, home])
+        self.assertEqual((current["version"], current["state"]), ("2026.12.29.1", "InProgress"))
+        previous = d.previous_independent_build(api, CENTER, [new, old, home], current)
+        self.assertEqual((previous["version"], previous["state"]), ("2026.12.28.3", "VerifiedBuildMetadata"))
+        self.assertNotIn("artifact_id", current)
+        api.page("releases", [])
+        with patch.object(d, "recent_runs", side_effect=lambda _, workflow: [new, old] if workflow == CENTER.build.workflow else []), \
+             patch.object(d, "runner_candidate", return_value=d.unknown()):
+            report = d.collect(api, datetime(2026, 12, 29, tzinfo=timezone.utc))
+        row = next(r for r in report["components"] if r["component"] == "center")
+        self.assertEqual(row["candidate"], current)
+        self.assertEqual(row["last_verified_build"], previous)
+        self.assertEqual(row["installed"]["state"], "Unknown")
+        self.assertEqual(row["published"]["state"], "Unknown")
+        line = next(l for l in d.markdown(report).splitlines() if l.startswith("| Control Center |"))
+        self.assertIn("last verified: [2026.12.28.3 Verified Build Metadata]", line)
+        self.assertEqual(d.previous_independent_build(api, CENTER, [new, home], current)["state"], "Unknown")
+        next(j for j in api.data[key]["jobs"] if j["name"] == "candidate")["run_attempt"] = 2
+        self.assertEqual(d.previous_independent_build(api, CENTER, [new, old, home], current)["state"], "Unknown")
 
     def test_promotion_waiting_requires_exact_environment_and_actual_owner(self):
         base = run(HOME.build, "2026.12.29.1", 100, head_branch="main", path=".github/workflows/" + HOME.promotion,

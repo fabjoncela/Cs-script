@@ -28,6 +28,23 @@ Keep the native entry and its authenticated supervisor responsible for proof, ro
 
 Release versions drive ordering within a family. Source and digests identify exact bytes and trust receipts. V1 defines the compatible operations. For a future breaking change, introduce a new explicitly reviewed contract, with a transition controller that supports the retained contract until rollback eligibility is established. Unknown capabilities grant no authority. Keep verification, pairing and idle gates ahead of selection and dispatch. No plugin loader, command broker, new service or backend endpoint is needed.
 
+### Independent release evidence inventory (source review)
+
+The existing [read-only release dashboard](../../tools/cafe_release_dashboard.py)
+keeps the latest attempted Controller and standalone Control Center builds
+separate from their last verified build metadata. A pending or failed new
+Center candidate does not erase the preceding Center-family observation or
+borrow proof from a Home runtime build. It reuses the existing exact workflow,
+tag/source lineage, required fixture and candidate steps, attempt and artifact
+checks for the historical candidate; older observations are bounded, and
+expired artifacts remain explicitly expired. No matched artifact means Unknown.
+This changes existing CLI and GitHub Actions Summary reporting only. Neither
+candidate nor historical metadata is a compatibility matrix, proof-byte or
+installed-device acceptance, or authority for an updater to select a release.
+The existing [dashboard fixture](../../tools/test_cafe_release_dashboard.py)
+checks the newest candidate, preserved previous build and Unknown on missing
+or mismatched evidence. Package and runtime compatibility gates remain separate.
+
 ## Integration checkpoints
 
 1. This review adds the Home runtime V1 gate to idle discovery, sign-in candidate selection and local rollback-trial arming. It reuses the existing checks on held payloads. An incompatible candidate leaves the active selection and high-water mark intact. Existing boot and fallback continue to support their historical rules.
