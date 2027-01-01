@@ -1,6 +1,8 @@
-# Starter V2 fresh-install architecture (design only)
+# Starter V2 fresh-install architecture (superseded design)
 
-**Scope:** a future genuinely fresh, independently verified unpaired Windows installation or disposable Windows test account, with no prior Cafe/Starter/Controller enrollment, protected state, tasks, historical or retirement evidence. This is not a replacement or migration plan for an existing machine. Unknown, partial, dormant, retired or conflicting prior state is ineligible; do not delete, rename, quarantine, ignore or adopt it to claim freshness. The [existing stable-identity transition plan](STARTER-CONTROLLER-STABLE-IDENTITY-PLAN.md) and its current guard remain separate and unchanged. No executable, installer, authority, production pairing, signing key or deployment is introduced here.
+**Superseded by owner direction.** Do not implement, install or publish this design. Use the existing normal Home Agent startup preference instead; there is no new Starter app. This historical local review remains unmerged.
+
+**Original scope:** a future genuinely fresh, independently verified unpaired Windows installation or disposable Windows test account, with no prior Cafe/Starter/Controller enrollment, protected state, tasks, historical or retirement evidence. This is not a replacement or migration plan for an existing machine. Unknown, partial, dormant, retired or conflicting prior state is ineligible; do not delete, rename, quarantine, ignore or adopt it to claim freshness. The [existing stable-identity transition plan](STARTER-CONTROLLER-STABLE-IDENTITY-PLAN.md) and its current guard remain separate and unchanged. No executable, installer, authority, production pairing, signing key or deployment is introduced here.
 
 ## Component ownership
 
