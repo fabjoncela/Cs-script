@@ -2,6 +2,8 @@
 
 **Design only.** Extends the [component compatibility plan](../../launcher/managed/COMPONENT-COMPATIBILITY-PLAN.md). Neither existing consent nor this design authorizes a live migration, update, new key, or enablement.
 
+For a future genuinely fresh unpaired installation only, see the separate [Starter V2 fresh-install architecture](STARTER-V2-FRESH-INSTALL-PLAN.md). It reuses this target contract but does not convert, retire or adopt any legacy state. Neither plan is an operational installer.
+
 ## Why the current guard is correct
 
 [Home SignIn](CafeManagedGitHubHomeSignIn.psm1), in `Test-CafeControllerReplacementPreservesStarter` and `Invoke-CafePublishedHomeControllerRebind`, refuses a Controller replacement when the Starter root contains any entry or retirement history cannot be authenticated. This protects even a dormant seed, an orphan slot, an Off marker or partial scoped receipt. [Enrollment and selection](CafeManagedGitHubStarterReviewState.psm1), [dormant preparation](CafeManagedGitHubStarterFirstEnrollment.psm1), [fixed task](CafeManagedGitHubStarterFixedTask.psm1), [quit](CafeManagedGitHubStarterQuitLifecycle.psm1), [heartbeat](CafeManagedGitHubStarterHeartbeat.psm1) and the native [receiver](starter-native/CafeManagedStarterReceiver.cs) depend on the exact verified Controller route and protected state. Enrollment/pending/update DPAPI entropy includes the Controller digest; merely changing the expected hash strands protected state. The guard remains until a complete, authenticated migration and recovery are proven.
