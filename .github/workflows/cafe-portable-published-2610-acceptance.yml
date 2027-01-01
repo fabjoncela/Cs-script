@@ -1,0 +1,39 @@
+name: Exact published portable 26.10 standalone acceptance
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/cafe-portable-published-2610-acceptance.yml'
+      - 'launcher/managed/hosted-core-routine/Test-CafeHostedPortable2610.ps1'
+permissions:
+  contents: read
+jobs:
+  source-review:
+    if: github.repository == 'fabjoncela/Cs-script' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-2025
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Parse only, no account or launcher execution
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $errors=$null
+          $null=[Management.Automation.Language.Parser]::ParseFile("$env:GITHUB_WORKSPACE\launcher\managed\hosted-core-routine\Test-CafeHostedPortable2610.ps1",[ref]$null,[ref]$errors)
+          if($errors.Count){throw 'Portable review fixture parse failed.'}
+  standard-user:
+    if: github.repository == 'fabjoncela/Cs-script' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.actor == 'fabjoncela' && github.triggering_actor == 'fabjoncela' && github.run_attempt == 1
+    runs-on: windows-2025
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Observe exact published portable standalone dashboard in disposable standard-user account
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          & ./launcher/managed/hosted-core-routine/Test-CafeHostedPortable2610.ps1
+          'Exact published portable 26.10 standalone observed with no managed enrollment. No publication, game action or paired-PC changes.' | Out-File -LiteralPath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
