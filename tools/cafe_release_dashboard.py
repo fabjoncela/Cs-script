@@ -353,13 +353,16 @@ def runner_dispatcher(api, runs):
     return out
 
 
-def previous_controller_build(api, component, runs, current):
-    # A runtime-only Home dispatch may legitimately omit the Controller. Keep
-    # the most recent observed attempt honest and separately retain old build evidence.
+def previous_independent_build(api, component, runs, current):
+    # A runtime-only Home dispatch may omit the Controller, and an independent
+    # Center attempt may fail or remain pending. Keep newest attempts honest
+    # while retaining separately verified build metadata for the same family.
+    if component.key not in ("controller", "center"):
+        return unknown("No independent build history policy for this component")
     if current.get("state") in ("VerifiedBuildMetadata", "VerifiedBuildMetadataExpired"):
         return current
     if runs is None:
-        return unknown("Controller build workflow inventory unavailable")
+        return unknown("Independent build workflow inventory unavailable")
     exact = [(versions.version_key(r.get("head_branch"), component.build.prefix), r) for r in runs]
     exact = [(key, r) for key, r in exact if key and observed_run(r, component.build.workflow, r["head_branch"])
              and r.get("status") == "completed" and r.get("conclusion") == "success"
@@ -370,7 +373,7 @@ def previous_controller_build(api, component, runs, current):
         result = candidate(api, component, [run])
         if result.get("state") in ("VerifiedBuildMetadata", "VerifiedBuildMetadataExpired"):
             return result
-    return unknown("No previous verified Controller build in bounded recent observations")
+    return unknown("No previous verified independent build in bounded recent observations")
 
 def collect(api, now=None):
     workflows = sorted({c.build.workflow for c in COMPONENTS if c.build} | {c.promotion for c in COMPONENTS if c.promotion} | {RUNNER_DISPATCH})
@@ -391,8 +394,8 @@ def collect(api, now=None):
                       "installed": unknown("GitHub has no fresh independently verified paired-PC observation")}
             if c.key == "runner":
                 result["dispatcher"] = runner_dispatcher(api, runs[RUNNER_DISPATCH])
-            if c.key == "controller":
-                result["last_verified_build"] = previous_controller_build(api, c, runs[c.build.workflow], observed)
+            if c.key in ("controller", "center"):
+                result["last_verified_build"] = previous_independent_build(api, c, runs[c.build.workflow], observed)
             return result
         rows = list(pool.map(row, COMPONENTS))
     now = now or datetime.now(timezone.utc)
